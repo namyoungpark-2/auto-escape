@@ -13,20 +13,18 @@
 
 - **Google Chrome**이 설치되어 있어야 합니다. 없으면 먼저 설치하세요.
 - 인터넷 연결
-- 컴퓨터
-  - Windows: `KeyEscape.exe` 파일
-  - Mac: `KeyEscape.app` 파일 (M1 이후 Apple 칩 Mac, macOS 26 이상)
+- **Windows** 컴퓨터 (Mac 버전은 준비 중입니다)
 
 ---
 
 ## 2. 내려받기
 
-**https://github.com/namyoungpark-2/auto-escape/releases** 에 들어가서, 맨 위(최신) 릴리스의 **Assets**에서 내 컴퓨터에 맞는 파일을 받습니다.
+1. **https://github.com/namyoungpark-2/auto-escape/releases** 에 들어갑니다.
+2. 맨 위(최신, `Latest` 표시) 릴리스의 **Assets**에서 **`KeyEscape.exe`** 를 눌러 받습니다.
+   - `KeyEscape-windows.zip`은 같은 프로그램을 압축해 둔 것입니다. 받지 않아도 됩니다.
+3. 받은 `KeyEscape.exe`를 바탕화면 등 편한 곳에 둡니다.
 
-| 컴퓨터 | 받을 파일 | 받은 뒤 |
-|---|---|---|
-| Windows | `KeyEscape.exe` | 바탕화면 등 편한 곳에 둡니다 |
-| Mac | `KeyEscape-mac-arm64.zip` | 더블클릭해서 압축을 풀면 `KeyEscape.app`이 나옵니다. **응용 프로그램** 폴더로 옮겨 두세요 |
+> 브라우저가 "흔히 다운로드되는 파일이 아닙니다"라고 막으면, 다운로드 목록에서 **…** → **유지**(또는 **계속**)를 누릅니다.
 
 새 버전이 나오면 같은 곳에서 다시 받아 덮어쓰면 됩니다. 예약자 정보와 기록은 그대로 남습니다.
 
@@ -38,8 +36,8 @@
 
 처음 열 때 경고 창이 뜰 수 있습니다. 개인이 만든 프로그램이라 뜨는 것이니 아래처럼 열어 주세요.
 
-- **Windows**: "Windows의 PC 보호" 창이 뜨면 **추가 정보** → **실행**을 누릅니다.
-- **Mac**: "열 수 없습니다" 창이 뜨면 **시스템 설정 → 개인정보 보호 및 보안**으로 가서, 아래쪽 **그래도 열기**를 누릅니다.
+- "Windows의 PC 보호" 창이 뜨면 **추가 정보** → **실행**을 누릅니다.
+- 백신 프로그램이 막으면 예외(허용)로 등록합니다.
 
 ---
 
@@ -139,5 +137,4 @@
 
 **Q. 문제가 생겼어요. 무엇을 보내 주면 되나요?**
 기록 파일 `.keyescape_wait.log`를 보내 주세요. 이름과 휴대폰 번호는 들어가지 않지만 **예약번호**는 들어 있으니, 믿을 수 있는 사람에게만 보내세요.
-- Windows: `C:\Users\(내 이름)\.keyescape_wait.log`
-- Mac: 홈 폴더의 `.keyescape_wait.log` (Finder에서 `Command + Shift + .`을 누르면 보입니다)
+- 파일 탐색기 주소창에 `%USERPROFILE%`을 입력하고 Enter를 누르면 나오는 폴더에 있습니다 (`C:\Users\(내 이름)\.keyescape_wait.log`).
