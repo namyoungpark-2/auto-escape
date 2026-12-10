@@ -1,0 +1,64 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONIOENCODING: utf-8   # unittest -v가 한글 docstring을 cp1252 파이프로 출력하다 깨지는 것 방지
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: keyescape
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install pip==26.2.2
+          python -m pip install -r requirements-build.txt
+
+      - name: Unit tests
+        run: python -m unittest -v test_reserve test_reserve_wait
+
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
+          --name KeyEscape
+          --hidden-import selenium.webdriver.chrome.webdriver
+          --runtime-hook rthook_certs.py
+          app.py
+
+      - name: Check bundle contents
+        run: |
+          $l = pyi-archive_viewer --list --recursive --brief dist/KeyEscape.exe | Out-String
+          if ($l -notmatch 'selenium.webdriver.common.windows.selenium-manager\.exe') { throw 'selenium-manager.exe missing' }
+          if ($l -notmatch 'selenium\.webdriver\.chrome\.webdriver') { throw 'selenium.webdriver.chrome.webdriver missing' }
+          if ($l -match 'keyescape_gui') { throw 'profile file bundled' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: KeyEscape-windows
+          path: keyescape/dist/KeyEscape.exe
+          if-no-files-found: error
+
+      - name: Smoke run (20s)
+        run: |
+          $p = Start-Process dist\KeyEscape.exe -PassThru
+          Start-Sleep -Seconds 20
+          $t = (Get-Process -Name KeyEscape -ErrorAction SilentlyContinue | ForEach-Object MainWindowTitle | Where-Object { $_ }) -join ' | '
+          "window titles: [$t]"
+          $dead = $p.HasExited
+          Get-Process -Name KeyEscape -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($dead) { throw "exe exited early (code $($p.ExitCode))" }
+          if ($t -and $t -notmatch '\p{IsHangulSyllables}') { throw "unexpected window (error dialog?): $t" }

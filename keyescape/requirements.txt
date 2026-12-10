@@ -1,0 +1,2 @@
+requests>=2.32
+selenium>=4.36,<5

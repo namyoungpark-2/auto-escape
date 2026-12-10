@@ -1,0 +1,15 @@
+build/
+dist/
+dist-win/
+__pycache__/
+*.pyc
+*.spec
+.venv/
+keyes-venv*/
+*.log
+.keyescape_gui.json
+keyescape_tok*/
+.keyescape_*
+test.sh
+.DS_Store
+keyescape.json
