@@ -41,6 +41,24 @@ GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다.
 
 웹에서는 저장소 → Actions → build-windows → Run workflow를 누른다. 끝나면 실행 페이지 아래 Artifacts에서 받는다.
 
+## 릴리스 올리기 (친구에게 배포)
+1. Windows exe: 위 "Windows exe 만들기와 받기"대로 Actions를 돌리고 `KeyEscape-windows`를 받아 압축을 풀면 `KeyEscape.exe`가 나온다.
+2. Mac: `./build_mac.sh`를 실행하면 `keyescape/dist/KeyEscape-mac-arm64.zip`이 나온다.
+3. 저장소 → **Releases** → **Draft a new release**를 누른다.
+   - **Choose a tag**에 새 버전(예: `v1.0`)을 적고 **Create new tag**를 누른다.
+   - 제목에 버전, 설명에 사용 설명서 링크(`https://github.com/namyoungpark-2/auto-escape/tree/main/keyescape`)를 적는다.
+   - `KeyEscape.exe`와 `KeyEscape-mac-arm64.zip`을 파일 칸에 끌어다 놓고 **Publish release**를 누른다.
+
+터미널로 하려면(1·2를 마친 뒤):
+
+    cd ~/escape
+    gh release create v1.0 keyescape/dist-win/KeyEscape.exe keyescape/dist/KeyEscape-mac-arm64.zip \
+      --title v1.0 --notes "사용법: https://github.com/namyoungpark-2/auto-escape/tree/main/keyescape"
+
+- 릴리스는 공개다. 저장소가 공개라 누구나 받을 수 있다.
+- Mac 파일은 빌드한 Mac의 macOS 버전(지금 26) 이상, Apple 칩에서만 열린다.
+- 새 버전은 태그를 올려(`v1.1` 등) 새 릴리스로 만든다. 사용 설명서는 최신 릴리스에서 받으라고 안내한다.
+
 ## 처음 열 때 경고
 - Mac(다른 기기로 옮긴 경우): 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기"를 누른다. 또는 `xattr -dr com.apple.quarantine KeyEscape.app`을 실행한다.
 - Windows: "Windows의 PC 보호" 창에서 추가 정보 → 실행을 누른다. 백신이 오탐하면 예외로 등록한다.
