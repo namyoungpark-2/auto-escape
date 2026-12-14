@@ -8,9 +8,12 @@ __pycache__/
 keyes-venv*/
 *.log
 .keyescape_gui.json
+.zerodive_gui.json
 keyescape_tok*/
 .keyescape_*
 test.sh
 .DS_Store
 keyescape.json
 zeroworld_captcha*.png
+doom_kcp_*.html
+.doomescape_gui.json

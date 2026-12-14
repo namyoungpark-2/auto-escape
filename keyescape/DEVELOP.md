@@ -30,30 +30,30 @@ Python 3.12와 Tk가 필요하다.
 결과물은 `keyescape/dist/KeyEscape.app`과 `keyescape/dist/KeyEscape-mac-arm64.zip`이다. Homebrew `python@3.12`와 `python-tk@3.12`가 필요하다. 다른 Python을 쓰려면 `PYTHON=/경로/python3.12 ./build_mac.sh`로 실행한다.
 
 ## Windows exe 만들기와 받기
-GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다.
+GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다. 세 브랜드를 묶은 통합 진입점은 저장소 최상단 `app.py`이고, 워크플로가 이것으로 `AutoEscape.exe` 하나를 만든다.
 
     cd ~/escape
     gh workflow run build-windows.yml
     sleep 10
     RUN=$(gh run list --workflow build-windows.yml --limit 1 --json databaseId --jq '.[0].databaseId')
     gh run watch "$RUN" --exit-status
-    gh run download "$RUN" --name KeyEscape-windows --dir keyescape/dist-win
+    gh run download "$RUN" --name AutoEscape-windows --dir dist-win
 
 웹에서는 저장소 → Actions → build-windows → Run workflow를 누른다. 끝나면 실행 페이지 아래 Artifacts에서 받는다.
 
 ## 릴리스 올리기 (친구에게 배포)
-1. Windows exe: 위 "Windows exe 만들기와 받기"대로 Actions를 돌리고 `KeyEscape-windows`를 받아 압축을 풀면 `KeyEscape.exe`가 나온다.
+1. Windows exe: 위 "Windows exe 만들기와 받기"대로 Actions를 돌리고 `AutoEscape-windows`를 받으면 `AutoEscape.exe`가 나온다.
 2. Mac: `./build_mac.sh`를 실행하면 `keyescape/dist/KeyEscape-mac-arm64.zip`이 나온다.
 3. 저장소 → **Releases** → **Draft a new release**를 누른다.
    - **Choose a tag**에 새 버전(예: `v1.0`)을 적고 **Create new tag**를 누른다.
-   - 제목에 버전, 설명에 사용 설명서 링크(`https://github.com/namyoungpark-2/auto-escape/tree/main/keyescape`)를 적는다.
-   - `KeyEscape.exe`와 `KeyEscape-mac-arm64.zip`을 파일 칸에 끌어다 놓고 **Publish release**를 누른다.
+   - 제목에 버전, 설명에 사용 설명서 링크(`https://github.com/namyoungpark-2/auto-escape`)를 적는다.
+   - `AutoEscape.exe`와 `KeyEscape-mac-arm64.zip`을 파일 칸에 끌어다 놓고 **Publish release**를 누른다.
 
 터미널로 하려면(1·2를 마친 뒤):
 
     cd ~/escape
-    gh release create v1.0 keyescape/dist-win/KeyEscape.exe keyescape/dist/KeyEscape-mac-arm64.zip \
-      --title v1.0 --notes "사용법: https://github.com/namyoungpark-2/auto-escape/tree/main/keyescape"
+    gh release create v1.0 dist-win/AutoEscape.exe keyescape/dist/KeyEscape-mac-arm64.zip \
+      --title v1.0 --notes "사용법: https://github.com/namyoungpark-2/auto-escape"
 
 - 릴리스는 공개다. 저장소가 공개라 누구나 받을 수 있다.
 - Mac 파일은 빌드한 Mac의 macOS 버전(지금 26) 이상, Apple 칩에서만 열린다.

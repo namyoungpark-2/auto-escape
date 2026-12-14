@@ -17,6 +17,7 @@ import html
 import http.client
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -45,6 +46,13 @@ TIMEOUT = 60  # 요청 하나당 응답 대기(초)
 SEL = "/core/res/rev.make.sel.php"
 
 
+class Abort(Exception):
+    """사용자에게 보여줄 문구로 중단. CLI는 sys.exit(str(e)), GUI는 오류 창."""
+
+
+log = lambda m: print(m, flush=True)   # GUI가 zf.log = app.log 로 바꿔 끼운다
+
+
 def post(path, data):
     req = urllib.request.Request(BASE + path, data=urllib.parse.urlencode(data).encode(),
                                  headers={"User-Agent": UA})
@@ -52,32 +60,66 @@ def post(path, data):
         return r.read().decode("utf-8", "replace")
 
 
-def prepare(day, time_):
-    """(theme_time_num, 테마명, 인원별 금액표시). 시간 목록은 오픈 전 날짜도 내려온다."""
+def list_themes(day):
+    """{theme_num: 테마명}. theme_num 을 비워도 테마 목록이 내려온다."""
     themes = post(SEL, {"act": "theme_list", "zizum_num": ZIZUM_NUM, "rev_days": day,
-                        "theme_num": THEME_NUM, "s_subj": S_SUBJ})
-    names = dict(re.findall(r"fun_theme_select\('(\d+)'.*?choice-themes__name\">(.*?)</p>", themes, re.S))
-    if THEME_NUM not in names:
-        sys.exit(f"✖ 테마 {THEME_NUM} 없음 (있는 테마: {names})")
+                        "theme_num": "", "s_subj": S_SUBJ})
+    return {n: html.unescape(m) for n, m in
+            re.findall(r"fun_theme_select\('(\d+)'.*?choice-themes__name\">(.*?)</p>", themes, re.S)}
+
+
+def list_times(theme_num, day):
+    """(times, slots{시각: theme_time_num}, 번호를 읽은 날짜). 시간 목록은 오픈 전 날짜도 내려온다."""
     target = dt.date.fromisoformat(day)
     for week in range(3):  # 오픈 전 다음 날짜는 시간 목록이 0/0 → 1~2주 뒤 같은 요일에서 번호를 읽는다
         src = (target + dt.timedelta(weeks=week)).isoformat()
-        tl = post(SEL, {"act": "theme_time_list", "zizum_num": ZIZUM_NUM, "rev_days": src, "theme_num": THEME_NUM})
+        tl = post(SEL, {"act": "theme_time_list", "zizum_num": ZIZUM_NUM, "rev_days": src, "theme_num": theme_num})
         times = re.findall(r">([\d:]{5})</a>", tl)
         if times:
             break
     slots = {t: num for num, t in re.findall(r"fun_theme_time_select\('(\d+)','\d+'\)\">([\d:]+)<", tl)}
+    return times, slots, src
+
+
+def list_persons(theme_num, day):
+    """{인원: 금액표시} 예: {"3": "99,000원"}"""
+    sel = post(SEL, {"act": "theme_select", "theme_num": theme_num, "rev_days": day, "theme_time_num": ""})
+    return dict(re.findall(r"<option value='(\d+)'>\s*\d+명\s*\(\s*([\d,]+원)", sel))
+
+
+def list_open_days(day):
+    """day 가 속한 달에서 사이트 달력이 예약 가능으로 여는 날짜들 {"2026-12-24", ...}"""
+    cal = post(SEL, {"act": "calendar", "zizum_num": ZIZUM_NUM, "s_subj": S_SUBJ, "rev_days": day, "theme_num": ""})
+    return set(re.findall(r"fun_days_select\('(\d{4}-\d{2}-\d{2})'", cal))
+
+
+def prepare(day, time_, theme_num=THEME_NUM, person=PERSON):
+    """(theme_time_num, 테마명, 인원별 금액표시)."""
+    names = list_themes(day)
+    if theme_num not in names:
+        raise Abort(f"✖ 테마 {theme_num} 없음 (있는 테마: {names})")
+    times, slots, src = list_times(theme_num, day)
     if src != day:
-        print(f"  ({day} 은 아직 시간 목록이 비어 있어 {src} (같은 요일) 기준 번호 사용)")
+        log(f"  ({day} 은 아직 시간 목록이 비어 있어 {src} (같은 요일) 기준 번호 사용)")
     if time_ not in times:
-        sys.exit(f"✖ {day} 에 {time_} 시간이 없음 (있는 시간: {', '.join(times)})")
+        raise Abort(f"✖ {day} 에 {time_} 시간이 없음 (있는 시간: {', '.join(times)})")
     if time_ not in slots:
-        sys.exit(f"✖ {day} {time_} 은 이미 마감 표시")
-    sel = post(SEL, {"act": "theme_select", "theme_num": THEME_NUM, "rev_days": day, "theme_time_num": ""})
-    persons = dict(re.findall(r"<option value='(\d+)'>\s*\d+명\s*\(\s*([\d,]+원)", sel))
-    if PERSON not in persons:
-        sys.exit(f"✖ 인원 {PERSON}명 선택 불가 (가능: {', '.join(persons)})")
-    return slots[time_], html.unescape(names[THEME_NUM]), persons[PERSON]
+        raise Abort(f"✖ {day} {time_} 은 이미 마감 표시")
+    persons = list_persons(theme_num, day)
+    if person not in persons:
+        raise Abort(f"✖ 인원 {person}명 선택 불가 (가능: {', '.join(persons)})")
+    return slots[time_], names[theme_num], persons[person]
+
+
+def parse_open_at(at_s, now=None):
+    """발사시각 fire_at = 오픈시각 - 1초. 서버 시각 기준 "YYYY-MM-DD HH:MM:SS"."""
+    try:
+        fire_at = dt.datetime.fromisoformat(at_s) - dt.timedelta(seconds=1)
+    except ValueError:
+        raise Abort(f'✖ 발사시각 형식: "2026-12-08 10:00:00" (받은 값: {at_s})')
+    if ((now or dt.datetime.now()) - fire_at).total_seconds() > 60:
+        raise Abort(f"✖ 발사시각 {at_s} 이 이미 지났음")
+    return fire_at
 
 
 def server_offset(timeout=6):
@@ -103,7 +145,7 @@ def server_offset(timeout=6):
         if prev and s > prev[1]:  # 초가 넘어간 경계는 직전 샘플과 이번 샘플 사이
             return s - (prev[0] + mid) / 2, (mid - prev[0]) / 2
         prev = (mid, s)
-    sys.exit("✖ 서버 시간 측정 실패 (Date 헤더 변화를 못 잡음)")
+    raise Abort("✖ 서버 시간 측정 실패 (Date 헤더 변화를 못 잡음)")
 
 
 def parse(resp):
@@ -120,7 +162,8 @@ def open_browser(k=0):
     o.add_experimental_option("detach", True)  # 스크립트 끝나도 창 유지 (결제/확인용)
     o.add_argument("--lang=ko-KR")
     d = webdriver.Chrome(options=o)
-    d.set_window_rect(x=40 + k * 480, y=40, width=760, height=900)
+    w = d.execute_script("return screen.availWidth")
+    d.set_window_rect(x=max(0, min(40 + k * 480, w - 760)), y=40, width=760, height=900)
     d.get(f"{BASE}/layout/res/home.php?go=rev.make&s_subj={S_SUBJ}")
     return d
 
@@ -137,17 +180,18 @@ return [i.src, c.toDataURL('image/png').split(',')[1]];
 
 
 def save_captcha(d, old_src=None, timeout=10, path=CAPTCHA_FILE):
-    """크롬에 뜬 캡챠(old_src 와 다른 새 이미지)가 로드되면 path 로 저장하고 src 반환."""
+    """크롬에 뜬 캡챠(old_src 와 다른 새 이미지)가 로드되면 path 로 저장하고 src 반환. path None 이면 저장 없이 로드만 기다린다."""
     end = time.time() + timeout
     while time.time() < end:
         r = d.execute_script(SNAP_JS, old_src)
         if r:
-            with open(path, "wb") as f:
-                f.write(base64.b64decode(r[1]))
-            print(f"  캡챠 이미지 저장: {path}")
+            if path:
+                with open(path, "wb") as f:
+                    f.write(base64.b64decode(r[1]))
+                log(f"  캡챠 이미지 저장: {path}")
             return r[0]
         time.sleep(0.2)
-    print("  ! 캡챠 이미지 저장 실패 (로드 안 됨) — 크롬 화면을 보고 입력하세요")
+    log("  ! 캡챠 이미지 저장 실패 (로드 안 됨) — 크롬 화면을 보고 입력하세요")
     return old_src
 
 
@@ -156,7 +200,7 @@ MARK_JS = """
 var k = arguments[0], c = arguments[1];
 document.title = 'S' + k + ' ◀ 이 창 캡챠를 [S' + k + '] 에 입력';
 var b = document.createElement('div');
-b.textContent = 'S' + k + '  ◀ 터미널 [S' + k + '] 에 이 창의 캡챠를 입력';
+b.textContent = 'S' + k + '  ◀ 입력 칸 [S' + k + '] 에 이 창의 캡챠를 입력';
 b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:14px;font:bold 28px sans-serif;'
   + 'color:#fff;text-align:center;background:' + c;
 document.body.appendChild(b);
@@ -170,98 +214,112 @@ def mark_session(d, k):
     d.execute_script(MARK_JS, k, COLORS[(k - 1) % len(COLORS)])
 
 
-def read_captcha(d, label="", path=CAPTCHA_FILE):
+def read_captcha(d, label="", path=CAPTCHA_FILE, ask=input):
     """크롬 화면의 캡챠를 사람이 읽어 입력. 엔터만 치면 새 이미지."""
     src = save_captcha(d, path=path)
     while True:
-        code = input(f"{label}크롬 화면의 자동등록방지 코드 (엔터=새 이미지): ").strip()
+        code = ask(f"{label}크롬 화면의 자동등록방지 코드 (엔터=새 이미지): ").strip()
         if re.fullmatch(r"\d{4,5}", code):  # 실측 4자리(2577)
             return code
         if code:
-            print(" 숫자 4~5자리만")  # 오타면 같은 이미지 그대로 다시 입력
+            log(" 숫자 4~5자리만")  # 오타면 같은 이미지 그대로 다시 입력
         else:
             d.execute_script("document.getElementById('captcha_img').click()")
             src = save_captcha(d, src, path=path)
 
-def main():
-    args = sys.argv[1:]
-    if len(args) != 3:
-        sys.exit(__doc__)
-    day, time_, at_s = args
-    if not re.fullmatch(r"010-\d{4}-\d{4}", MOBILE):
-        sys.exit("✖ MOBILE 은 010-0000-0000 형식")
-    # 발사시각은 서버 시각 기준 (1초 전부터)
-    try:  # 발사시각은 서버 시각 기준 "YYYY-MM-DD HH:MM:SS" (1초 전부터 쏨)
-        fire_at = dt.datetime.fromisoformat(at_s) - dt.timedelta(seconds=1)
-    except ValueError:
-        sys.exit(f'✖ 발사시각 형식: "2026-12-08 10:00:00" (받은 값: {at_s})')
-    if (dt.datetime.now() - fire_at).total_seconds() > 60:
-        sys.exit(f"✖ 발사시각 {at_s} 이 이미 지났음")
 
-    theme_time_num, theme_name, price = prepare(day, time_)
-    print(f"  대상 : {theme_name} / {day} {time_} (theme_time_num {theme_time_num}) / {PERSON}명 {price}")
-    print(f"  예약자: {NAME} {MOBILE}")
+
+
+def open_sessions(day, theme_num, theme_time_num, person, name, mobile,
+                  ask=None, path=CAPTCHA_FILE, cancel=None):
+    """크롬 SESSIONS 개를 차례로 띄워 캡챠를 사람이 입력받고 세션 dict 목록을 만든다.
+    ask(번호) 가 있으면 GUI용(입력 받아 문자열 반환), 없으면 터미널 input. path None 이면 캡챠 파일을 안 쓴다."""
     sessions = []
     names = ["빨강", "파랑", "초록", "주황", "보라"]
     for k in range(SESSIONS):
+        if cancel is not None and cancel.is_set():
+            raise Abort("대기를 취소했습니다")
         d = open_browser(k)
         mark_session(d, k + 1)
         label = f"[S{k + 1} {names[k % len(names)]}] "
-        print(f"  {label}지금 보이는 크롬 창(상단 {names[k % len(names)]} 띠 'S{k + 1}') 의 캡챠를 입력하세요")
+        log(f"  {label}지금 보이는 크롬 창(상단 {names[k % len(names)]} 띠 'S{k + 1}') 의 캡챠를 입력하세요")
         while True:
-            code = read_captcha(d, label, CAPTCHA_FILE.replace(".png", f"_{k + 1}.png"))
+            code = read_captcha(d, label, None if path is None else path.replace(".png", f"_{k + 1}.png"),
+                                input if ask is None else lambda _p, k=k: ask(k + 1))
             if code not in [o["code"] for o in sessions]:
                 break
-            print(f"  ! 앞 세션과 같은 코드 {code} — 다른 창 캡챠를 넣은 것 같아요. S{k + 1} 창을 보고 다시 입력")
+            log(f"  ! 앞 세션과 같은 코드 {code} — 다른 창 캡챠를 넣은 것 같아요. S{k + 1} 창을 보고 다시 입력")
         d.minimize_window()  # 입력 끝난 창은 내려서 다음 창 캡챠만 보이게
         cookie = "; ".join(f"{c['name']}={c['value']}" for c in d.get_cookies())
         if "PHPSESSID=" not in cookie:
-            sys.exit(f"✖ {label}크롬에서 PHPSESSID 를 못 읽음")
+            raise Abort(f"✖ {label}크롬에서 PHPSESSID 를 못 읽음")
         if any(cookie == o["cookie"] for o in sessions):
-            sys.exit(f"✖ {label}앞 크롬과 세션이 같음 — 세션이 분리되지 않았음")
-        form = {"name": NAME, "mobile": MOBILE, "person": PERSON, "input_captcha": code,
-                "zizum_num": ZIZUM_NUM, "rev_days": day, "theme_num": THEME_NUM,
+            raise Abort(f"✖ {label}앞 크롬과 세션이 같음 — 세션이 분리되지 않았음")
+        form = {"name": name, "mobile": mobile, "person": person, "input_captcha": code,
+                "zizum_num": ZIZUM_NUM, "rev_days": day, "theme_num": theme_num,
                 "theme_time_num": theme_time_num, "act": "make", "s_subj": S_SUBJ}
+        ua = d.execute_script("return navigator.userAgent") or UA
         sessions.append({
             "k": k + 1, "d": d, "code": code, "cookie": cookie, "threads": [], "n": 0, "skipped": 0,
             "bad": threading.Event(), "body": urllib.parse.urlencode(form).encode(),
-            "headers": {"User-Agent": UA, "Origin": BASE, "Content-Type": "application/x-www-form-urlencoded",
+            "keep": urllib.parse.urlencode({"act": "theme_time_list", "zizum_num": ZIZUM_NUM,
+                                            "rev_days": day, "theme_num": theme_num}).encode(),
+            "headers": {"User-Agent": ua, "Origin": BASE, "Content-Type": "application/x-www-form-urlencoded",
                         "Referer": f"{BASE}/layout/res/home.php?go=rev.make&s_subj={S_SUBJ}", "Cookie": cookie}})
-        print(f"  {label}캡챠 {code} / 세션 {cookie}")
+        log(f"  {label}캡챠 {code} / 세션 확인됨")
+    return sessions
+
+
+def wait_open(fire_at, sessions, notify=lambda k, v: None, cancel=None):
+    """서버시각 fire_at 까지 대기(세션 유지 포함). 마지막으로 잰 offset(서버시각 - 내 시각)을 반환."""
+    cancel = cancel or threading.Event()
 
     def keepalive(se):  # 세션 만료(PHP 기본 24분) 방지 — 캡챠는 세션에 저장돼 있음
         try:
-            req = urllib.request.Request(BASE + SEL, headers=se["headers"],
-                                         data=urllib.parse.urlencode({"act": "theme_time_list", "zizum_num": ZIZUM_NUM,
-                                                                      "rev_days": day, "theme_num": THEME_NUM}).encode())
+            req = urllib.request.Request(BASE + SEL, headers=se["headers"], data=se["keep"])
             urllib.request.urlopen(req, timeout=10).read()
         except Exception as e:
-            print(f"  [S{se['k']}] 세션 유지 요청 실패: {e}", flush=True)
-
-    print(f"  발사 : 세션 {SESSIONS}개, 서버시각 {fire_at:%m-%d %H:%M:%S} 부터 세션마다 0.1초마다 (대기 {MAX_INFLIGHT}개까지), "
-          f"0.2초 전부터 정각까지 무조건, 이후 응답 대기")
+            log(f"  [S{se['k']}] 세션 유지 요청 실패: {e}")
 
     offset, err = server_offset()
-    print(f"  서버시각 = 내 시각 {offset:+.3f}초 (오차 ±{err:.3f}초)")
+    notify("offset", offset)
+    log(f"  서버시각 = 내 시각 {offset:+.3f}초 (오차 ±{err:.3f}초)")
     now_srv = lambda: dt.datetime.fromtimestamp(time.time() + offset)
     remeasured = (fire_at - now_srv()).total_seconds() <= 600  # 오래 기다리면 시계가 흐를 수 있어 직전에 한 번 더
     last_ping = time.time()
     while (left := (fire_at - now_srv()).total_seconds()) > 0:
         if not remeasured and left <= 120:
             offset, err = server_offset()
+            notify("offset", offset)
             remeasured = True
-            print(f"  재측정: {offset:+.3f}초 (오차 ±{err:.3f}초)", flush=True)
+            log(f"  재측정: {offset:+.3f}초 (오차 ±{err:.3f}초)")
             continue
         if time.time() - last_ping > 300:
             for se in sessions:
                 keepalive(se)
             last_ping = time.time()
-        time.sleep(min(left, 30))
+        cancel.wait(min(left, 30))
+        if cancel.is_set():
+            raise Abort("대기를 취소했습니다")
+    return offset
 
+
+def fire_plan(target):
+    return sorted((target + dt.timedelta(milliseconds=ms - i * STAGGER_MS), i, ms in FORCED_MS)
+                  for i in range(SESSIONS) for ms in LIMITED_MS + FORCED_MS)
+
+
+def fire(sessions, fire_at, offset, notify=lambda k, v: None):
+    """발사 → 늦은 응답 대기 → 첫 성공 링크만 그 세션 크롬에서 연다. 결과 문구를 log 하고 반환."""
+    now_srv = lambda: dt.datetime.fromtimestamp(time.time() + offset)
     done, lock, won, counts = threading.Event(), threading.Lock(), [], {}
+    pending = {}  # (세션, 번호) -> 보낸 시각. 응답이 오면 지운다
 
     def shoot(se, n):
         t0 = now_srv()
+        with lock:  # 응답을 못 받고 끝나도 무엇을 언제 보냈는지 남도록 보내는 순간에도 기록
+            pending[(se['k'], n)] = t0
+            log(f"  S{se['k']} #{n:<3} 보냄 {t0:%H:%M:%S.%f}"[:-3] + " …")
         try:
             req = urllib.request.Request(BASE + "/core/res/rev.act.php", data=se["body"], headers=se["headers"])
             # 오픈 순간 서버가 10초 넘게 멈춘 적 있음(실측 13초) — 늦게 온 성공 응답도 받으려고 길게
@@ -275,26 +333,28 @@ def main():
         what = "성공 " + url if url else alert.group(1) if alert else resp.strip()[:200]
         key = "성공" if url else what
         with lock:
+            pending.pop((se['k'], n), None)
             counts[key] = counts.get(key, 0) + 1
-            print(f"  S{se['k']} #{n:<3} 보냄 {t0:%H:%M:%S.%f}"[:-3] + f" → 응답 {t1:%H:%M:%S.%f}"[:-3]
-                  + f" ({(t1 - t0).total_seconds():5.2f}초) {what}", flush=True)
+            log(f"  S{se['k']} #{n:<3} 보냄 {t0:%H:%M:%S.%f}"[:-3] + f" → 응답 {t1:%H:%M:%S.%f}"[:-3]
+                + f" ({(t1 - t0).total_seconds():5.2f}초) {what}")
             if url and not done.is_set():
                 done.set()
-                print(f"★ S{se['k']} #{n} 성공: {url}", flush=True)
+                log(f"★ S{se['k']} #{n} 성공: {url}")
                 won.append((se, url))
-            elif url:  # 다른 세션이 이미 성공 — 이 링크는 열지 않음(2단계를 안 열면 확정되지 않음)
-                print(f"  S{se['k']} #{n} 추가 성공 링크는 열지 않음 (중복 예약 방지)", flush=True)
+            elif url:  # 다른 세션이 이미 성공 — 이 링크는 열지 않음 (열지 않아도 서버에 예약이 남을 수 있어 끝에 경고)
+                log(f"  S{se['k']} #{n} 추가 성공 링크는 열지 않음 (중복 예약 방지)")
             if "자동등록방지코드가 잘못" in resp:  # 실측 문구 — 이 세션 코드가 틀렸거나 소모됨
                 if not se["bad"].is_set():
-                    print(f"  S{se['k']} 캡챠 오류 → 이 세션은 발사 중단", flush=True)
+                    log(f"  S{se['k']} 캡챠 오류 → 이 세션은 발사 중단")
                 se["bad"].set()
 
     target = fire_at + dt.timedelta(seconds=1)  # 사용자가 준 오픈시각 T
-    plan = sorted((target + dt.timedelta(milliseconds=ms - i * STAGGER_MS), i, ms in FORCED_MS)
-                  for i in range(SESSIONS) for ms in LIMITED_MS + FORCED_MS)
-    for at, i, forced in plan:
+    notify("sending", None)
+    for at, i, forced in fire_plan(target):
         se = sessions[i]
         if done.is_set():
+            with lock:
+                log("  성공 응답을 받아 남은 발사 중단")
             break
         if se["bad"].is_set():
             continue
@@ -302,6 +362,8 @@ def main():
             time.sleep(min(left, 0.01))
         if not forced and sum(th.is_alive() for th in se["threads"]) >= MAX_INFLIGHT:
             se["skipped"] += 1
+            with lock:
+                log(f"  S{se['k']} 건너뜀 {at:%H:%M:%S.%f}"[:-3] + f" (응답 대기 {MAX_INFLIGHT}개 차 있음)")
             continue
         se["n"] += 1
         th = threading.Thread(target=shoot, args=(se, se["n"]), daemon=True)
@@ -310,7 +372,9 @@ def main():
     # 발사가 끝나도 늦게 오는 응답을 기다린다 — 그중 성공이 오면 바로 연다 (1회용 링크, 그 세션의 크롬)
     alive = lambda: any(th.is_alive() for se in sessions for th in se["threads"])
     if alive() and not won:
-        print(f"  발사 종료, 남은 응답 대기 (최대 {TIMEOUT}초)...", flush=True)
+        with lock:
+            log(f"  발사 종료, 남은 응답 대기 {len(pending)}개 (최대 {TIMEOUT}초)...")
+            log("  응답 대기 중: " + ", ".join(f"S{k} #{n}({t:%S.%f}"[:-3] + ")" for (k, n), t in sorted(pending.items(), key=lambda x: x[1])))
     opened, wait_end = False, time.time() + TIMEOUT + 5
     while True:
         if won and not opened:
@@ -322,11 +386,59 @@ def main():
         if not alive() or time.time() > wait_end:
             break
         time.sleep(0.05)
-    print("  응답 집계: " + " / ".join(f"{k} {v}" for k, v in counts.items()))
+    with lock:
+        left_over = dict(pending)
+    if left_over:
+        log(f"  끝까지 응답 없음 {len(left_over)}개: " + ", ".join(f"S{k} #{n}({t:%S.%f}"[:-3] + ")" for (k, n), t in sorted(left_over.items(), key=lambda x: x[1])))
+    log("  응답 집계: " + " / ".join(f"{k} {v}" for k, v in counts.items()))
     for se in sessions:
-        print(f"  S{se['k']}: {se['n']}회 발사, 대기 초과로 건너뜀 {se['skipped']}회" + (" (캡챠 오류)" if se["bad"].is_set() else ""))
-    print("결과: " + (f"성공 — S{won[0][0]['k']} 크롬에 열린 페이지를 확인하세요" if won else
-          "캡챠 오류로 전부 중단" if all(se["bad"].is_set() for se in sessions) else "성공 응답 없음"))
+        log(f"  S{se['k']}: {se['n']}회 발사, 대기 초과로 건너뜀 {se['skipped']}회" + (" (캡챠 오류)" if se["bad"].is_set() else ""))
+    unsure = len(left_over) + sum(v for k, v in counts.items() if k.startswith("(요청 실패"))
+    if counts.get("성공", 0) > 1:  # 실측: 동시 성공 두 건이 각각 예약으로 남을 수 있음(12-24)
+        log(f"  ! 성공 응답이 {counts['성공']}개 — 열지 않은 링크도 예약으로 남았을 수 있습니다. 문자·매장(02-499-1223)으로 중복 확인하세요")
+    if unsure and not won:  # 실측: 응답을 못 받은 요청이 서버에서는 예약된 적 있음(12-23 19:00)
+        log(f"  ! 응답을 못 받았거나 실패한 요청 {unsure}개 — 서버에서는 예약됐을 수 있습니다. 문자·매장(02-499-1223)으로 확인하세요")
+    result = "결과: " + (f"성공 — S{won[0][0]['k']} 크롬에 열린 페이지를 확인하세요" if won else
+                       "캡챠 오류로 전부 중단" if all(se["bad"].is_set() for se in sessions) else "성공 응답 없음")
+    log(result)
+    return result
+
+
+def main():
+    global log
+    args = sys.argv[1:]
+    if len(args) != 3:
+        sys.exit(__doc__)
+    day, time_, at_s = args
+    if hasattr(signal, "SIGHUP"):   # 터미널이 끊겨도 죽지 않고 남은 응답 대기·성공 링크 열기까지 마친다
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    log_path = os.path.expanduser("~/.zerodive.log")   # GUI 와 같은 로그 파일 (이름·휴대폰은 화면에만)
+    log_file = open(log_path, "a", encoding="utf-8")
+
+    def log(m):
+        log_file.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S.%f}"[:-3] + f" [CLI] {m}\n")
+        log_file.flush()
+        try:
+            print(m, flush=True)
+        except Exception:   # 터미널이 끊겨도 파일 기록은 계속
+            pass
+    log(f"  로그 파일: {log_path}")
+    try:
+        if not re.fullmatch(r"010-\d{4}-\d{4}", MOBILE):
+            raise Abort("✖ MOBILE 은 010-0000-0000 형식")
+        fire_at = parse_open_at(at_s)
+        theme_time_num, theme_name, price = prepare(day, time_)
+        log(f"  대상 : {theme_name} / {day} {time_} (theme_time_num {theme_time_num}) / {PERSON}명 {price}")
+        print(f"  예약자: {NAME} {MOBILE}")
+        sessions = open_sessions(day, THEME_NUM, theme_time_num, PERSON, NAME, MOBILE)
+        log(f"  발사 : 세션 {SESSIONS}개, 서버시각 {fire_at:%m-%d %H:%M:%S} 부터 세션마다 0.1초마다 (대기 {MAX_INFLIGHT}개까지), "
+              f"0.2초 전부터 정각까지 무조건, 이후 응답 대기")
+        offset = wait_open(fire_at, sessions)
+        fire(sessions, fire_at, offset)
+    except Abort as e:
+        log(str(e))
+        sys.exit(1)
+
 
 if __name__ == "__main__":
     main()

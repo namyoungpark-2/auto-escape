@@ -15,7 +15,6 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: keyescape
     steps:
       - uses: actions/checkout@v7
 
@@ -28,37 +27,54 @@ jobs:
           python -m pip install pip==26.2.2
           python -m pip install -r requirements-build.txt
 
-      - name: Unit tests
+      - name: Unit tests (keyescape)
+        working-directory: keyescape
         run: python -m unittest -v test_reserve test_reserve_wait
+
+      - name: Unit tests (zero-dive)
+        working-directory: zero-dive
+        run: python -m unittest -v test_zeroworld
+
+      - name: Unit tests (doom-escape)
+        working-directory: doom-escape
+        run: python -m unittest -v test_doom
+
+      - name: Unit tests (unified)
+        run: python -m unittest -v test_app
 
       - name: Build exe
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
-          --name KeyEscape
+          --name AutoEscape
+          --paths keyescape --paths zero-dive --paths doom-escape
+          --hidden-import keyescape.app --hidden-import zero-dive.app --hidden-import doom-escape.app
           --hidden-import selenium.webdriver.chrome.webdriver
-          --runtime-hook rthook_certs.py
+          --runtime-hook keyescape/rthook_certs.py
           app.py
 
       - name: Check bundle contents
         run: |
-          $l = pyi-archive_viewer --list --recursive --brief dist/KeyEscape.exe | Out-String
+          $l = pyi-archive_viewer --list --recursive --brief dist/AutoEscape.exe | Out-String
           if ($l -notmatch 'selenium.webdriver.common.windows.selenium-manager\.exe') { throw 'selenium-manager.exe missing' }
-          if ($l -notmatch 'selenium\.webdriver\.chrome\.webdriver') { throw 'selenium.webdriver.chrome.webdriver missing' }
-          if ($l -match 'keyescape_gui') { throw 'profile file bundled' }
+          foreach ($m in 'selenium.webdriver.chrome.webdriver', 'requests', 'reserve', 'reserve_wait', 'captcha', 'api',
+                         'zeroworld_fire', 'doom_fire', 'keyescape.app', 'zero-dive.app', 'doom-escape.app') {
+            if ($l -notmatch ('(?m)^\s*' + [regex]::Escape($m) + '\s*$')) { throw "$m missing" }
+          }
+          if ($l -match 'keyescape_gui|zerodive_gui|doomescape_gui') { throw 'profile file bundled' }
 
       - uses: actions/upload-artifact@v7
         with:
-          name: KeyEscape-windows
-          path: keyescape/dist/KeyEscape.exe
+          name: AutoEscape-windows
+          path: dist/AutoEscape.exe
           if-no-files-found: error
 
       - name: Smoke run (20s)
         run: |
-          $p = Start-Process dist\KeyEscape.exe -PassThru
+          $p = Start-Process dist\AutoEscape.exe -PassThru
           Start-Sleep -Seconds 20
-          $t = (Get-Process -Name KeyEscape -ErrorAction SilentlyContinue | ForEach-Object MainWindowTitle | Where-Object { $_ }) -join ' | '
+          $t = (Get-Process -Name AutoEscape -ErrorAction SilentlyContinue | ForEach-Object MainWindowTitle | Where-Object { $_ }) -join ' | '
           "window titles: [$t]"
           $dead = $p.HasExited
-          Get-Process -Name KeyEscape -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process -Name AutoEscape -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($dead) { throw "exe exited early (code $($p.ExitCode))" }
           if ($t -and $t -notmatch '\p{IsHangulSyllables}') { throw "unexpected window (error dialog?): $t" }
