@@ -1,0 +1,25 @@
+{
+  "label": "플레이33 건대점 그날 (예시)",
+  "base": "https://play33.kr",
+  "sync_path": "/reservation",
+  "session_path": "/reservation",
+  "referer_path": "/reservation/create",
+  "post_path": "/reservation",
+  "run_date": "2026-12-20",
+  "open": "2026-12-20T20:00:00",
+  "lead": 1.0,
+  "interval": 0.1,
+  "window": 40,
+  "late_limit": 600,
+  "payload": {
+    "name": "홍길동",
+    "phone": "010-0000-0000",
+    "people": "3",
+    "payment_method": "1",
+    "policy": "on",
+    "branch": "1",
+    "theme": "46",
+    "date": "2026-12-27",
+    "time": "16:05"
+  }
+}

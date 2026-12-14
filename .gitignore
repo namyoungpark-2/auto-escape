@@ -18,3 +18,7 @@ zeroworld_captcha*.png
 doom_kcp_*.html
 .doomescape_gui.json
 .xdungeon_gui.json
+# api-booker: 예약자 이름·전화번호가 들어가는 작업 설정과 실행 기록은 올리지 않음
+api-booker/jobs/*.json
+!api-booker/jobs/example.json
+api-booker/logs/
