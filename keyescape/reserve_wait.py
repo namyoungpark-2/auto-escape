@@ -32,6 +32,7 @@ STAGGER_AT = (-1.0, -0.8, -0.6, -0.4, -0.2, 0.0)   # 서버 시각 기준 전송
 STAGGER_MAX, STAGGER_GAP = len(STAGGER_AT), 0.2    # 지각 기준: 계획 시각 + GAP/2
 WARM_LEAD, STAGGER_MAX_ERR = 1.0, 0.3
 SLOTS_FILE = pathlib.Path.home() / ".keyescape_slots.json"
+_SLOTS_LOCK = threading.Lock()   # 시작 시 일괄 조회와 화면 조회가 동시에 저장해도 서로 덮어쓰지 않게
 INS_TIMEOUT, INS_WAIT, COLLECT_STEP = (3, 10), 15.0, 0.005
 LABEL = {"ok": "성공", "early": "오픈 전", "bad_token": "토큰 오류", "fail": "실패", "unknown": "접수 불명"}
 DUP_WARN = "경고: 중복 예약 가능 — 예약 조회 페이지에서 즉시 확인하고 필요하면 취소하세요"
@@ -74,14 +75,19 @@ def save_slots(zizum, theme, day, data):
     if not m:
         return False
     try:
-        d = load_slots()
-        d.setdefault(str(zizum), {}).setdefault(str(theme), {})[day] = m
-        tmp = SLOTS_FILE.with_name(SLOTS_FILE.name + ".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, sort_keys=True), encoding="utf-8")
-        tmp.replace(SLOTS_FILE)
-        return True
+        with _SLOTS_LOCK:
+            return _save_slots(zizum, theme, day, m)
     except Exception:   # 저장 실패로 앱이 죽지 않게 한다(깨진 구조의 AttributeError 포함)
         return False
+
+
+def _save_slots(zizum, theme, day, m):
+    d = load_slots()
+    d.setdefault(str(zizum), {}).setdefault(str(theme), {})[day] = m
+    tmp = SLOTS_FILE.with_name(SLOTS_FILE.name + ".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    tmp.replace(SLOTS_FILE)
+    return True
 
 
 def same_weekday(slots, zizum, theme, target):

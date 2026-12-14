@@ -1,4 +1,5 @@
 """키이스케이프 예약 GUI. 실행: python app.py"""
+import concurrent.futures
 import datetime as dt
 import json
 import pathlib
@@ -28,6 +29,26 @@ def fetch_times(z, t, day):
     if isinstance(r, dict) and r.get("status"):
         reserve_wait.save_slots(z["num"], t["theme_num"], day, r.get("data"))
     return r
+
+
+def collect_slots(zs, today):
+    """모든 지점·테마의 열린 날짜 시간표를 조회해 번호를 저장한다(요일 기록 쌓기). 저장한 (테마, 날짜) 수"""
+    def one(z):
+        n = 0
+        try:
+            r = api.proc(t="get_theme_info_list", zizum_num=z["num"])
+        except Exception:
+            return 0
+        for t in (r.get("data") or []) if isinstance(r, dict) and r.get("status") else []:
+            for i in range(max(int(t.get("doing") or 0), 1)):   # 아직 안 열린 날은 실패로 건너뛴다
+                try:
+                    if fetch_times(z, t, (today + dt.timedelta(days=i)).isoformat()).get("status"):
+                        n += 1
+                except Exception:
+                    continue
+        return n
+    with concurrent.futures.ThreadPoolExecutor(4) as ex:   # 지점 4곳씩 동시에(저장은 save_slots 잠금으로 직렬화)
+        return sum(ex.map(one, zs))
 
 
 def load_profile():
@@ -172,6 +193,8 @@ class App:
                 try:
                     if it[0] == "log":
                         self._append(it[1])
+                    elif it[0] == "call":
+                        it[1]()
                     elif it[0] == "wait":
                         self.on_wait_event(it[1], it[2])
                     else:
@@ -231,6 +254,19 @@ class App:
     def fill_zizums(self, zs):
         self.zizums = zs
         self.cb_z["values"] = [z["name"] for z in zs]
+        if not getattr(self, "_collected", False):   # 켤 때 한 번만
+            self._collected = True
+            threading.Thread(target=self._collect, args=(zs,), daemon=True).start()
+
+    def _collect(self, zs):
+        self.log("요일별 회차 기록 갱신 중… (모든 지점·테마, 30초~1분)")
+        n = collect_slots(zs, dt.date.today())
+        self.log(f"회차 기록 갱신 완료: {n}개 날짜 저장")
+        self.q.put(("call", self._after_collect))
+
+    def _after_collect(self):
+        if self._wait_sel() and not self.busy and self.cb_d.current() >= 0:
+            self.on_date()   # '오픈 대기'를 고른 채 기록이 없었다면 다시 보여준다
 
     def on_zizum(self, _=None):
         z = self.zizums[self.cb_z.current()]

@@ -1124,6 +1124,26 @@ class TestAppWait(unittest.TestCase):
 
 
 
+class TestCollectSlots(unittest.TestCase):
+    def test_saves_open_days_of_every_theme(self):
+        import app
+        today = dt.date(2026, 12, 14)
+        def proc(t, **k):
+            if t == "get_theme_info_list":
+                return {"status": True, "data": [{"theme_num": 70 + int(k["zizum_num"]), "doing": 2}]}
+            if k["date"] == "2026-12-15" and k["zizumNum"] == "2":   # 안 열린 날
+                return {"status": False, "msg": "예약 가능 한 날짜가 아닙니다."}
+            return {"status": True, "data": [{"num": 5, "hh": "10", "mm": "15", "enable": "Y"}]}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rw, "SLOTS_FILE", pathlib.Path(d) / "s.json"), \
+                mock.patch.object(api, "proc", side_effect=proc):
+            n = app.collect_slots([{"num": "1"}, {"num": "2"}], today)
+            s = rw.load_slots()
+        self.assertEqual(n, 3)
+        self.assertEqual(sorted(s["1"]["71"]), ["2026-12-14", "2026-12-15"])
+        self.assertEqual(sorted(s["2"]["72"]), ["2026-12-14"])
+        self.assertEqual(s["1"]["71"]["2026-12-14"], {"10:15": 5})
+
+
 class TestInstances(unittest.TestCase):
     def test_each_window_gets_own_port_and_profile(self):
         import captcha
