@@ -20,7 +20,7 @@ PROFILE_FILE = pathlib.Path.home() / ".keyescape_gui.json"   # 선택 기능: �
 WAIT_LOG = pathlib.Path.home() / ".keyescape_wait.log"   # 예약 대기 로그(날짜·밀리초 시각, 이어 쓰기)
 WD = "월화수목금토일"
 TAG = ""   # 두 번째 창부터 로그 앞에 [창N]
-NO_REC = "같은 요일 기록이 없습니다 — 해당 요일 날짜를 한 번 조회해 주세요"
+NO_REC = "같은 요일 기록이 없습니다 — '직접 입력'에 시각(예: 18:40)을 넣고 적용을 누르세요"
 
 
 def fetch_times(z, t, day):
@@ -96,13 +96,24 @@ class App:
         self.lb = tk.Listbox(sf, height=8, exportselection=False, width=30)
         self.lb.grid(row=3, column=1, sticky="ew")
         self.lb.bind("<<ListboxSelect>>", self.on_slot)
-        ttk.Label(sf, text="가격 안내").grid(row=4, column=0, sticky="nw")
+        # 같은 요일 기록이 없을 때 '오픈 대기' 시각을 직접 넣는다
+        ttk.Label(sf, text="직접 입력").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        mf = ttk.Frame(sf)
+        mf.grid(row=4, column=1, sticky="ew", pady=(4, 0))
+        mf.columnconfigure(0, weight=1)
+        self.v_manual = tk.StringVar()
+        self.e_manual = ttk.Entry(mf, textvariable=self.v_manual)
+        self.e_manual.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.e_manual.bind("<Return>", lambda _: self.on_manual())
+        self.btn_manual = ttk.Button(mf, text="적용", command=self.on_manual)
+        self.btn_manual.grid(row=0, column=1)
+        ttk.Label(sf, text="가격 안내").grid(row=5, column=0, sticky="nw", pady=(6, 0))
         self.price_txt = tk.Text(sf, height=4, width=30, wrap="word", state="disabled")
-        self.price_txt.grid(row=4, column=1, sticky="ew")
+        self.price_txt.grid(row=5, column=1, sticky="ew", pady=(6, 0))
         self.btn_refresh = ttk.Button(sf, text="새로고침", command=self.on_refresh)
-        self.btn_refresh.grid(row=5, column=1, sticky="e", pady=(6, 0))
+        self.btn_refresh.grid(row=6, column=1, sticky="e", pady=(6, 0))
         sf.columnconfigure(1, weight=1)
-        self.sel_widgets = [self.cb_z, self.cb_t, self.cb_d, self.lb, self.btn_refresh]
+        self.sel_widgets = [self.cb_z, self.cb_t, self.cb_d, self.lb, self.btn_refresh, self.e_manual, self.btn_manual]
 
         ff = ttk.LabelFrame(top, text="예약자 정보", padding=6)
         ff.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
@@ -326,6 +337,22 @@ class App:
         day = self.dates[self.cb_d.current()].isoformat()
         self.run_bg(lambda: fetch_times(z, t, day), self.fill_slots)
 
+    def on_manual(self):
+        """기록 없는 '오픈 대기'용: 번호 없이 시각만 고른다. 오픈 후 대상일 시간표에서 번호를 찾아 1회 보낸다."""
+        if self.busy:
+            return
+        m = re.match(r"^\s*(\d{1,2}):?(\d{2})\s*$", self.v_manual.get())
+        if not self._wait_sel():
+            messagebox.showwarning("확인", "직접 입력은 날짜에서 '오픈 대기' 항목을 고른 뒤에 씁니다."); return
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            messagebox.showwarning("확인", "시각을 18:40 처럼 입력하세요."); return
+        self.lb.selection_clear(0, "end")
+        self.slot = {"num": "", "hh": m.group(1), "mm": m.group(2), "enable": "Y", "rec": None}
+        self.by_person = []; self.v_price.set("")
+        self.cb_p["values"] = [str(i) for i in range(1, 11)]; self.v_person.set("2")
+        self.e_price.configure(state="normal")
+        self.status.configure(text="%02d:%02d 직접 입력 — 금액은 가격 안내를 보고 직접 넣으세요" % (int(m.group(1)), int(m.group(2))))
+
     def fill_slots(self, r):
         if not r.get("status"):
             self.status.configure(text=str(r.get("msg") or "조회 실패"))
@@ -440,14 +467,17 @@ class App:
             return
         dtm = dt.datetime.fromtimestamp(T, reserve_wait.KST)
         rd = self.slot["rec"]
+        manual = rd is None   # 직접 입력: 번호를 모르니 겹쳐 보내기 없이 오픈 확인 후 1회
+        how = ("\n번호: 기록 없음 — 오픈 직후 대상일 시간표에서 이 시각을 찾아 1회 전송(겹쳐 보내기 없음, 조금 느림)"
+               "\n금액: 직접 입력값" if manual else
+               f"\n번호: {rd.isoformat()}({WD[rd.weekday()]}) 기록, 번호 {req['theme_time_num']}"
+               f"\n금액: {rd.isoformat()} 기준 조회값(실패 시 직접 입력값)"
+               f"\n※ 오픈 1초 전부터 {reserve_wait.STAGGER_GAP}초 간격으로 같은 예약을 최대 {reserve_wait.STAGGER_MAX}번(정각 1건 포함) 겹쳐 보냅니다. "
+               "드물게 중복 예약이 생길 수 있어 결과를 꼭 확인해야 합니다."
+               "\n※ 대상일 번호가 기록과 다르면 거절되거나 다른 회차가 잡힐 수 있습니다. 결과를 예약 조회 페이지에서 꼭 확인하세요.")
         if not messagebox.askyesno("예약 대기 확인", reserve.summary(req)
-                                   + f"\n\n오픈: {dtm:%Y-%m-%d %H:%M} (서버 시각 기준)"
-                                   + f"\n번호: {rd.isoformat()}({WD[rd.weekday()]}) 기록, 번호 {req['theme_time_num']}"
-                                   + f"\n금액: {rd.isoformat()} 기준 조회값(실패 시 직접 입력값)"
+                                   + f"\n\n오픈: {dtm:%Y-%m-%d %H:%M} (서버 시각 기준)" + how
                                    + "\n오픈 시 확인 없이 자동 전송됩니다. 오픈 약 2분 전부터 PC 앞에 있어야 합니다(캡차)."
-                                   + f"\n※ 오픈 1초 전부터 {reserve_wait.STAGGER_GAP}초 간격으로 같은 예약을 최대 {reserve_wait.STAGGER_MAX}번(정각 1건 포함) 겹쳐 보냅니다. "
-                                   "드물게 중복 예약이 생길 수 있어 결과를 꼭 확인해야 합니다."
-                                   + "\n※ 대상일 번호가 기록과 다르면 거절되거나 다른 회차가 잡힐 수 있습니다. 결과를 예약 조회 페이지에서 꼭 확인하세요."
                                    + "\nPC가 잠자기에 들어가거나 앱을 닫으면 대기가 사라집니다.\n\n대기를 걸까요?"):
             return
         try:
@@ -459,7 +489,7 @@ class App:
         self.wait_info = f"{req['zizum_name']}/{req['theme_name']} {req['rev_days']} {req['rev_time']}"
         cancel = self.cancel
         self.run_bg(lambda: reserve_wait.run_wait(req, T, self.log, cancel,
-                                                  notify=lambda k, v: self.q.put(("wait", k, v)), stagger=True),
+                                                  notify=lambda k, v: self.q.put(("wait", k, v)), stagger=not manual),
                     self.show_wait_result)
         self.btn_cancel.configure(state="normal")
         self._tick()

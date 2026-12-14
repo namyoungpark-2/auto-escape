@@ -1076,6 +1076,38 @@ class TestAppWait(unittest.TestCase):
             self.a.on_wait()
         sw.assert_called_once(); rwm.assert_not_called()
 
+    def test_wait_manual_time(self):
+        am = self.app_mod
+        self.dates(0)
+        self.a.cb_d.current(0)   # 일반 날짜에서는 직접 입력을 막는다
+        self.a.v_manual.set("18:40")
+        with mock.patch.object(am.messagebox, "showwarning") as sw:
+            self.a.on_manual()
+        sw.assert_called_once(); self.assertIsNone(self.a.slot)
+        self.a.cb_d.current(len(self.a.dates))
+        for bad in ("1840x", "25:00", ""):
+            self.a.v_manual.set(bad)
+            with mock.patch.object(am.messagebox, "showwarning") as sw:
+                self.a.on_manual()
+            sw.assert_called_once(); self.assertIsNone(self.a.slot)
+        self.a.v_manual.set("1840")
+        self.a.on_manual()
+        self.assertEqual((self.a.slot["hh"], self.a.slot["mm"], self.a.slot["rec"]), ("18", "40", None))
+        self.a.v_price.set("62000")
+        self.a.v_name.set("홍길동"); self.a.v_mobile.set("010-0000-0000"); self.a.v_agree.set(True)
+        with mock.patch.object(am.captcha, "chrome_exe", return_value="x"), \
+                mock.patch.object(am.messagebox, "askyesno", return_value=True) as ay, \
+                mock.patch.object(am.reserve_wait, "run_wait", return_value=("cancelled", "x")) as rwm, \
+                mock.patch.object(self.a, "run_bg") as rb, mock.patch.object(am, "save_profile"):
+            self.a.on_wait()
+            rb.call_args[0][0]()
+        self.assertFalse(rwm.call_args[1]["stagger"])   # 번호를 모르니 오픈 확인 후 1회
+        req = rwm.call_args[0][0]
+        self.assertEqual((req["rev_time"], req["theme_time_num"], req["rev_days"]),
+                         ("18:40", "", self.a.wait_item["target"].isoformat()))
+        self.assertIn("기록 없음", ay.call_args[0][1]); self.assertNotIn("겹쳐 보냅니다", ay.call_args[0][1])
+        self.a.waiting = False
+
     def test_wait_times_from_record(self):
         self.dates(0)
         self.a.cb_d.current(len(self.a.dates))
