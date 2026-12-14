@@ -39,6 +39,10 @@ jobs:
         working-directory: doom-escape
         run: python -m unittest -v test_doom
 
+      - name: Unit tests (xdungeon)
+        working-directory: xdungeon
+        run: python -m unittest -v test_xdungeon
+
       - name: Unit tests (unified)
         run: python -m unittest -v test_app
 
@@ -46,8 +50,8 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
           --name AutoEscape
-          --paths keyescape --paths zero-dive --paths doom-escape
-          --hidden-import keyescape.app --hidden-import zero-dive.app --hidden-import doom-escape.app
+          --paths keyescape --paths zero-dive --paths doom-escape --paths xdungeon
+          --hidden-import keyescape.app --hidden-import zero-dive.app --hidden-import doom-escape.app --hidden-import xdungeon.app
           --hidden-import selenium.webdriver.chrome.webdriver
           --runtime-hook keyescape/rthook_certs.py
           app.py
@@ -57,10 +61,10 @@ jobs:
           $l = pyi-archive_viewer --list --recursive --brief dist/AutoEscape.exe | Out-String
           if ($l -notmatch 'selenium.webdriver.common.windows.selenium-manager\.exe') { throw 'selenium-manager.exe missing' }
           foreach ($m in 'selenium.webdriver.chrome.webdriver', 'requests', 'reserve', 'reserve_wait', 'captcha', 'api',
-                         'zeroworld_fire', 'doom_fire', 'keyescape.app', 'zero-dive.app', 'doom-escape.app') {
+                         'zeroworld_fire', 'doom_fire', 'xdungeon_fire', 'keyescape.app', 'zero-dive.app', 'doom-escape.app', 'xdungeon.app') {
             if ($l -notmatch ('(?m)^\s*' + [regex]::Escape($m) + '\s*$')) { throw "$m missing" }
           }
-          if ($l -match 'keyescape_gui|zerodive_gui|doomescape_gui') { throw 'profile file bundled' }
+          if ($l -match 'keyescape_gui|zerodive_gui|doomescape_gui|xdungeon_gui') { throw 'profile file bundled' }
 
       - uses: actions/upload-artifact@v7
         with:

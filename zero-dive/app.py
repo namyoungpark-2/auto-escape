@@ -31,7 +31,7 @@ def chrome_exe():   # keyescape captcha.py 에서 복사 (폴더별 빌드)
 
 
 def default_open(day):
-    """추정값: 예약일 14일 전 12:30 (실측 2회)."""
+    """추정값: 예약일 14일 전 12:30. 공식 사이트에 오픈 공지 없음(2026-12-14 확인), 실측 2회."""
     return f"{dt.date.fromisoformat(day) - dt.timedelta(days=14)} 12:30:00"
 
 
@@ -127,7 +127,7 @@ class App:
         self.v_open = tk.StringVar()
         e_open = ttk.Entry(sf, textvariable=self.v_open, width=22)
         e_open.grid(row=5, column=1, columnspan=2, sticky="w")
-        ttk.Label(sf, text="추정값: 예약일 14일 전 12:30 (실측 2회). 사이트 공지와 다르면 고치세요",
+        ttk.Label(sf, text="추정값: 예약일 14일 전 12:30 (실측 2회). 공식 공지가 없어 실측 기준. 다르면 고치세요",
                   wraplength=300).grid(row=6, column=1, columnspan=2, sticky="w")
         sf.columnconfigure(1, weight=1)
 

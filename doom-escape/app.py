@@ -14,7 +14,25 @@ import doom_fire as zd
 PROFILE_FILE = pathlib.Path.home() / ".doomescape_gui.json"   # 선택 기능: 예약자 정보 저장
 WAIT_LOG = pathlib.Path.home() / ".doomescape.log"   # 로그(날짜·밀리초 시각, 이어 쓰기)
 ZIZUM = ["1호점", "2호점", "DTH점(부평)", "FEAR점(수원)"]
-OPEN_NOTE = "오픈 시각 미확인. 참고: 예약일 14일 전에 열리는 것으로 보임(2026-12-10 관측). 사이트 공지를 확인해 입력"
+
+
+def open_default(day, zizum, now=None):
+    """지점·날짜로 (오픈 시각 칸 값, 안내 문구)."""
+    now = now or dt.datetime.now()
+    try:
+        d = dt.date.fromisoformat(day)
+    except ValueError:
+        return "", "날짜를 YYYY-MM-DD 로 적으면 오픈 시각이 채워집니다"
+    if d < now.date():
+        return "", "지난 날짜입니다"
+    at = zd.open_at_for(day, zizum)
+    if not at:
+        return "", "공지 규칙 없음. 오픈 시각을 직접 입력(YYYY-MM-DD HH:MM:SS)"
+    if dt.datetime.fromisoformat(at) <= now:
+        return at, "이미 열린 날짜 — [시작]하면 바로 시도"
+    n, hms, note = zd.OPEN_RULES[zizum]
+    return at, (f"공지 기준 자동 입력({ZIZUM[int(zizum) - 1]} {hms[:5]}, {n}일 전"
+                + (f", {note}" if note else "") + "). 다르면 고치세요")
 
 
 def load_profile():
@@ -56,10 +74,16 @@ def check_start(theme, zizum, day, time_, person, name, mobile, open_at, dry_run
         raise ValueError("인원은 2~6명")
     a = SimpleNamespace(name=name.strip(), mobile=mobile.strip(), day=day.strip(), zizum=zizum, theme=theme,
                         time=time_.strip(), person=person, dry_run=dry_run, open_at=open_at.strip())
+    now = now or dt.datetime.now()
+    # 이미 열린 날짜를 자동 채움값 그대로 시작: 지난 오픈 시각 검사를 건너뛰고(now=오픈 시각) 지금부터 조회
+    auto = zd.open_at_for(a.day, zizum)
+    opened = (a.open_at == auto and dt.date.fromisoformat(a.day) >= now.date()
+              and dt.datetime.fromisoformat(auto) < now)
     try:
-        return a, zd.validate(a, now)
+        fire_at = zd.validate(a, dt.datetime.fromisoformat(auto) if opened else now)
     except zd.Abort as e:
         raise ValueError(str(e))
+    return a, now if opened else fire_at
 
 
 class App:
@@ -105,7 +129,8 @@ class App:
         self.v_open = tk.StringVar()
         e_open = ttk.Entry(sf, textvariable=self.v_open, width=22)
         e_open.grid(row=6, column=1, columnspan=2, sticky="w")
-        ttk.Label(sf, text=OPEN_NOTE, wraplength=300).grid(row=7, column=1, columnspan=2, sticky="w")
+        self.lbl_open = ttk.Label(sf, text="", wraplength=300)
+        self.lbl_open.grid(row=7, column=1, columnspan=2, sticky="w")
         sf.columnconfigure(1, weight=1)
 
         ff = ttk.LabelFrame(top, text="예약자 정보", padding=6)
@@ -128,6 +153,7 @@ class App:
         self.btn_cancel.grid(row=4, column=2, sticky="ew", pady=(6, 0))
         ff.columnconfigure(1, weight=1)
         self.v_day.trace_add("write", lambda *_: self.on_zizum())   # 날짜를 바꾸면 이전 조회 결과를 비움
+        self.refill_open()
         self.form_widgets = [self.cb_z, e_day, self.btn_look, self.cb_t, self.cb_tm, self.cb_p, e_open,
                              e1, e2, c2, c3, self.btn]
 
@@ -222,6 +248,11 @@ class App:
         self.cb_t["values"] = []; self.cb_t.set("")
         self.cb_tm["values"] = []; self.cb_tm.set("")
         self.lbl_src.configure(text="")
+        self.refill_open()
+
+    def refill_open(self):
+        at, note = open_default(self.v_day.get().strip(), str(self.cb_z.current() + 1))
+        self.v_open.set(at); self.lbl_open.configure(text=note)
 
     def on_lookup(self):
         day, z = self.v_day.get().strip(), str(self.cb_z.current() + 1)
@@ -262,6 +293,7 @@ class App:
                 f"지점: {self.cb_z.get()}\n테마: {a.theme}\n날짜: {a.day} {a.time}\n인원: {a.person}명\n"
                 f"오픈 시각: {a.open_at}\n\n실제 예약이 생성되고 무통장입금으로 확정됩니다.\n시작할까요?"):
             return
+        fire_at = max(fire_at, dt.datetime.now())   # 확인 창에서 지체해도 30초 조회 창이 지금부터 열리게
         try:
             save_profile(self.v_save.get(), a.name, a.mobile)
         except OSError:

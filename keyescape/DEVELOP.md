@@ -30,7 +30,7 @@ Python 3.12와 Tk가 필요하다.
 결과물은 `keyescape/dist/KeyEscape.app`과 `keyescape/dist/KeyEscape-mac-arm64.zip`이다. Homebrew `python@3.12`와 `python-tk@3.12`가 필요하다. 다른 Python을 쓰려면 `PYTHON=/경로/python3.12 ./build_mac.sh`로 실행한다.
 
 ## Windows exe 만들기와 받기
-GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다. 세 브랜드를 묶은 통합 진입점은 저장소 최상단 `app.py`이고, 워크플로가 이것으로 `AutoEscape.exe` 하나를 만든다.
+GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다. 네 브랜드를 묶은 통합 진입점은 저장소 최상단 `app.py`이고, 워크플로가 이것으로 `AutoEscape.exe` 하나를 만든다.
 
     cd ~/escape
     gh workflow run build-windows.yml

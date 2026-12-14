@@ -343,6 +343,38 @@ class Gui(Base):
         self.assertEqual(r, (True, "결과: 확정까지 완료 (num 132152)"))
         self.assertEqual(calls, [1])
 
+    def test_open_at_for(self):
+        want = {"1": "2026-12-16 00:00:00", "2": "2026-12-15 23:00:00",
+                "3": "2026-12-23 23:30:00", "4": "2026-12-23 23:45:00"}
+        for z, w in want.items():
+            self.assertEqual(zd.open_at_for("2026-12-30", z), w)
+        self.assertIsNone(zd.open_at_for("2026-12-30", "9"))
+        self.assertIsNone(zd.open_at_for("12/30", "1"))
+
+    def test_open_default(self):
+        NOW = dt.datetime(2026, 12, 14, 12, 0)
+        at, note = app.open_default("2026-12-30", "1", NOW)
+        self.assertEqual(at, "2026-12-16 00:00:00")
+        self.assertIn("1호점 00:00, 14일 전", note)
+        self.assertIn("추정", app.open_default("2026-12-30", "2", NOW)[1])
+        at, note = app.open_default("2026-12-17", "1", NOW)
+        self.assertEqual(at, "2026-12-03 00:00:00")
+        self.assertIn("이미 열린", note)
+        at, note = app.open_default("2026-12-13", "1", NOW)
+        self.assertEqual(at, ""); self.assertIn("지난", note)
+        self.assertEqual(app.open_default("x", "1", NOW)[0], "")
+        at, note = app.open_default("2026-12-30", "9", NOW)
+        self.assertEqual(at, ""); self.assertIn("직접 입력", note)
+
+    def test_check_start_already_open(self):
+        NOW = dt.datetime(2026, 12, 14, 12, 0)
+        a, fire_at = app.check_start(**{**OK_KW, "day": "2026-12-17", "open_at": "2026-12-03 00:00:00"}, now=NOW)
+        self.assertEqual(fire_at, NOW)
+        self.assertEqual(a.open_at, "2026-12-03 00:00:00")
+        for day, at in (("2026-12-17", "2026-12-03 01:00:00"), ("2026-12-13", "2026-11-29 00:00:00")):
+            with self.assertRaises(ValueError):
+                app.check_start(**{**OK_KW, "day": day, "open_at": at}, now=NOW)
+
     def test_profile(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "PROFILE_FILE", pathlib.Path(d) / "p.json"):
             self.assertIsNone(app.load_profile())

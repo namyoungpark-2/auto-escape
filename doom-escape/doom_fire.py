@@ -31,6 +31,22 @@ SAVE_DIR = os.path.dirname(os.path.abspath(__file__))   # ck_code 를 못 찾았
 
 HIDDEN = r"<input\s+type=['\"]?hidden['\"]?\s+name=['\"]?(\w+)['\"]?\s+value=['\"]?([^'\"\s>]*)"
 
+# 지점 -> (며칠 전, 시각, 비고). 출처: doomescape.com pds.list&pds_type=2 공지 첨부 이미지(2026-12-14 확인)
+OPEN_RULES = {"1": (14, "00:00:00", ""),       # 공지 "24:00" = D-14 0시, 관측 일치
+              "2": (15, "23:00:00", "추정"),   # 시각은 공지, 날짜는 추정. 관측으로 확정되면 이 줄만 고친다
+              "3": (7, "23:30:00", ""),        # DTH점, 공지·관측 일치
+              "4": (7, "23:45:00", "")}        # FEAR점, 공지·관측 일치
+
+
+def open_at_for(day, zizum):
+    """공지 기준 오픈 시각 "YYYY-MM-DD HH:MM:SS". 규칙 없는 지점이거나 날짜 형식이 틀리면 None."""
+    rule = OPEN_RULES.get(zizum)
+    try:
+        d = dt.date.fromisoformat(day)
+    except ValueError:
+        return None
+    return rule and f"{d - dt.timedelta(days=rule[0])} {rule[1]}"
+
 
 class Abort(Exception):
     """사용자에게 보여줄 문구로 중단. CLI는 sys.exit(str(e))."""

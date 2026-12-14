@@ -1,4 +1,5 @@
 """통합 진입점 테스트. 화면은 숨기고 네트워크 요청은 모두 막는다."""
+import datetime as dt
 import os
 import tkinter as tk
 import unittest
@@ -6,7 +7,7 @@ from unittest import mock
 
 import app
 
-KE, ZD, DM = (m for _, m in app.BRANDS)
+KE, ZD, DM, XD = (m for _, m in app.BRANDS)
 
 
 class AppTest(unittest.TestCase):
@@ -15,7 +16,8 @@ class AppTest(unittest.TestCase):
         r.withdraw()
         mock.patch.object(KE.api, "zizums", return_value=[]).start()
         self.lt = mock.patch.object(ZD.zf, "list_themes", return_value=[]).start()
-        for m in (KE, ZD, DM):
+        self.xg = mock.patch.object(XD.xf, "get", return_value="").start()
+        for m in (KE, ZD, DM, XD):
             mock.patch.object(m, "load_profile", return_value=None).start()
             mock.patch.object(m, "WAIT_LOG", os.devnull).start()   # 실제 로그 파일에 쓰지 않게
         self.addCleanup(mock.patch.stopall)
@@ -31,28 +33,39 @@ class AppTest(unittest.TestCase):
         btn.invoke()   # 키이스케이프 탭을 보고 있으므로 키이스케이프 안내가 먼저 열린다
         self.assertEqual(self.r.help_win.nb.index("current"), 1)
         w = app.show_help(self.r)
-        self.assertEqual([w.nb.tab(i, "text") for i in range(4)], ["공통", "키이스케이프", "제로월드 다이브", "둠이스케이프"])
+        self.assertEqual([w.nb.tab(i, "text") for i in range(5)],
+                         ["공통", "키이스케이프", "제로월드 다이브", "둠이스케이프", "비트포비아 던전"])
         self.assertIn("로그 보는 법", w.texts[0].get("1.0", "end"))
         self.assertIn("새로고침", w.texts[2].get("1.0", "end"))
+        for s in ("결제 페이지가 뜨면 그 크롬 창에서 직접 가상계좌를 발급", "10분 안에", "예약자명으로 입금",
+                  "입금하지 않으면 자동 취소", "결제는 프로그램이 하지 않", "새로고침", "창을 닫지", "예약 양식에 직접 입력"):
+            self.assertIn(s, w.texts[4].get("1.0", "end"))
         self.assertIs(app.show_help(self.r, 3), w)   # 두 번 눌러도 창은 하나, 고른 브랜드 탭으로
         self.assertEqual(w.nb.index("current"), 3)
 
     def test_modules_distinct(self):
-        self.assertEqual([m.__name__ for m in (KE, ZD, DM)], ["keyescape.app", "zero-dive.app", "doom-escape.app"])
-        self.assertEqual([m.PROFILE_FILE.name for m in (KE, ZD, DM)],
-                         [".keyescape_gui.json", ".zerodive_gui.json", ".doomescape_gui.json"])
-        self.assertEqual(len({KE.App, ZD.App, DM.App}), 3)
+        self.assertEqual([m.__name__ for m in (KE, ZD, DM, XD)],
+                         ["keyescape.app", "zero-dive.app", "doom-escape.app", "xdungeon.app"])
+        self.assertEqual([m.PROFILE_FILE.name for m in (KE, ZD, DM, XD)],
+                         [".keyescape_gui.json", ".zerodive_gui.json", ".doomescape_gui.json", ".xdungeon_gui.json"])
+        self.assertEqual(len({KE.App, ZD.App, DM.App, XD.App}), 4)
 
     def test_lazy_tabs(self):
         t = self.tabs
         self.assertIsNotNone(t[0].app)
         self.assertIsNone(t[1].app)
         self.assertIsNone(t[2].app)
+        self.assertIsNone(t[3].app)
         self.lt.assert_not_called()
+        self.xg.assert_not_called()
         self.nb.select(t[2])
         self.r.update()
         self.assertIsNotNone(t[2].app)
         self.assertIsNone(t[1].app)
+        self.nb.select(t[3])
+        self.r.update()
+        self.assertIsNotNone(t[3].app)
+        self.xg.assert_not_called()   # 던전 탭도 만들 때 네트워크 요청 없음(테마는 지점을 고른 뒤)
 
     def test_alert_selects_tab(self):
         self.nb.select(self.tabs[2])
@@ -62,24 +75,39 @@ class AppTest(unittest.TestCase):
             self.r.update()
         self.assertEqual(self.nb.select(), str(self.tabs[0]))
 
-    def _running_doom(self, answer):
-        self.nb.select(self.tabs[2])
+    def test_doom_open_autofill(self):
+        self.nb.select(self.tabs[2]); self.r.update(); d = self.tabs[2].app
+        day = str(dt.date.today() + dt.timedelta(days=30))
+        d.v_day.set(day)
+        self.assertEqual(d.v_open.get(), DM.zd.open_at_for(day, "1"))
+        d.v_open.set("x"); d.cb_t.set(""); d.on_theme()   # 테마 변경은 덮지 않음
+        self.assertEqual(d.v_open.get(), "x")
+        d.cb_z.current(2); d.on_zizum()
+        self.assertEqual(d.v_open.get(), DM.zd.open_at_for(day, "3"))
+
+    def _running(self, i, mod, answer):
+        self.nb.select(self.tabs[i])
         self.r.update()
-        d = self.tabs[2].app
+        d = self.tabs[i].app
         d.running = True
         d.cancel = mock.Mock()
-        ask = mock.patch.object(DM.messagebox, "askyesno", return_value=answer).start()
+        ask = mock.patch.object(mod.messagebox, "askyesno", return_value=answer).start()
         destroy = mock.patch.object(self.r, "destroy").start()
         app.close_all(self.r, self.tabs)
         return d, ask, destroy
 
     def test_close_no_keeps_window(self):
-        d, ask, destroy = self._running_doom(False)
+        d, ask, destroy = self._running(2, DM, False)
+        destroy.assert_not_called()
+        d.cancel.set.assert_not_called()
+
+    def test_close_no_keeps_window_xdungeon(self):
+        d, ask, destroy = self._running(3, XD, False)
         destroy.assert_not_called()
         d.cancel.set.assert_not_called()
 
     def test_close_yes_destroys(self):
-        d, ask, destroy = self._running_doom(True)
+        d, ask, destroy = self._running(2, DM, True)
         destroy.assert_called_once()
         d.cancel.set.assert_called_once()
         ask.assert_called_once()
