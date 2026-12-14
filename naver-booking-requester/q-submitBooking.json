@@ -1,0 +1,1 @@
+{"operationName": "submitBooking", "query": "mutation submitBooking($input: SubmitBookingParams) {\n  submitBooking(input: $input) {\n    bookingId\n    provider\n    url\n    __typename\n  }\n}"}

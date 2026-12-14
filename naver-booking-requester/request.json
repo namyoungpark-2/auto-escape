@@ -1,0 +1,75 @@
+{
+  "page": "https://booking.naver.com/booking/12/bizes/999864?area=pll&startDateTime=2026-12-08T00%3A00%3A00%2B09%3A00&theme=place",
+  "url": "https://nlog.naver.com/event",
+  "method": "POST",
+  "mode": "no-cors",
+  "headers": { "content-type": "text/plain" },
+  "body": {
+    "corp": "naver",
+    "svc": "mapplace",
+    "location": "korea_real/korea",
+    "send_ts": "{{now}}",
+    "tool": {
+      "name": "ntm-web",
+      "ver": "nlogLibVersion=v2.0.21; verName=v3.0.6; ntmVersion=v1.6.26",
+      "schema_common_ver": "v20261007.0",
+      "schema_svc_ver": "v20261126.2"
+    },
+    "usr": {},
+    "env": {
+      "client_platform_type": "pc_web",
+      "br_sr": "851x958",
+      "br_ln": "ko-KR",
+      "os_type": "macOS",
+      "os_ver": "15.4.1",
+      "app_name": "Chrome",
+      "app_ver": "151.0.7922.138",
+      "device_model": "Macintosh",
+      "device_pr": "2",
+      "timezone": "Asia/Seoul",
+      "ch_pltf": "macOS",
+      "ch_mob": false,
+      "ch_mdl": "",
+      "ch_arch": "arm",
+      "ch_pltfv": "15.4.1",
+      "ch_brs": [
+        { "brand": "Not=A?Brand", "version": "99" },
+        { "brand": "Google Chrome", "version": "151" },
+        { "brand": "Chromium", "version": "151" }
+      ],
+      "ch_bit": "64",
+      "ch_ffs": ["Desktop"],
+      "ch_wow64": false,
+      "ch_fvls": [
+        { "brand": "Not=A?Brand", "version": "99.0.0.0" },
+        { "brand": "Google Chrome", "version": "151.0.7922.138" },
+        { "brand": "Chromium", "version": "151.0.7922.138" }
+      ]
+    },
+    "evts": [
+      {
+        "page_url": "{{page}}",
+        "page_ref": "https://booking.naver.com/booking/12/bizes/999864?area=pll&theme=place",
+        "page_id": "{{uuid:page}}",
+        "page_ntm_id": "{{uuid:page}}",
+        "page_code": "2000005214",
+        "page_params": {
+          "path_section": "booking",
+          "is_native_view": "false",
+          "product_platform_type": "pc_web",
+          "business_id": "999864",
+          "filter_type": "12",
+          "place_id": "1162151538",
+          "content_id": "1162151538",
+          "content_id_origin": "place_id"
+        },
+        "page_ad_req_id": "{{uuid}}",
+        "area_params": {},
+        "srt30": { "prev_action": { "nlog_id": "{{uuid}}" } },
+        "type": "pageview",
+        "evt_ts": "{{now-9}}",
+        "nlog_id": "{{uuid}}"
+      }
+    ]
+  }
+}

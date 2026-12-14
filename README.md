@@ -44,3 +44,4 @@
 - 테스트: 각 폴더에서 `python -m unittest ...`, 저장소 최상단에서 `python -m unittest test_app`
 - 빌드·릴리스: [keyescape/DEVELOP.md](keyescape/DEVELOP.md)
 - 플레이33·지구별 오픈 시각 예약(Mac 명령줄, 앱과 별개): [api-booker/README.md](api-booker/README.md)
+- 네이버 예약 오픈 시각 예약(Mac 명령줄, 앱과 별개): [naver-booking-requester/README.md](naver-booking-requester/README.md)
