@@ -1,0 +1,26 @@
+// 가짜 자료로 원본(JS) buildInput 의 결과를 만들어 파이썬판과 비교할 기준 파일을 쓴다. 실제 사람·업체 정보는 넣지 않는다.
+//  cd naver-booking && node make_fixture.mjs fixture_build_input.json   (submit-lib.mjs 의 조립 규칙을 바꿨을 때 다시 만든다)
+import { writeFileSync } from 'node:fs';
+import { buildInput } from '../naver-booking-requester/submit-lib.mjs';
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+const addr = (d) => ({ __typename: 'Address', jibun: '서울 가짜구 가짜동 1-1', jibunDetail: d, roadAddr: '서울 가짜구 가짜로 1', roadDetail: d, detail: null, placeName: '', posLat: 37.5399877, posLong: 127.0695901, zoomLevel: 12, address: '서울 가짜구 가짜로 1', globalAddress: null, miniMap: null });
+const price = (o) => ({ groupName: null, isDefault: false, price: 64000, priceId: '9000001', scheduleId: null, priceTypeCode: null, name: '시험 테마', normalPrice: null, desc: null, order: 0, groupOrder: 0, slotId: '1300000001', agencyKey: null, bookingCount: null, isImp: true, golfSlotType: null, saleStartDateTime: null, saleEndDateTime: null, __typename: 'Price', ...o });
+const slot = (o) => ({ id: 'x', name: '', slotId: '1300000001', scheduleId: '1360000001', detailScheduleId: null, unitStartDateTime: '2026-12-24T10:20:00Z', unitStartTime: '2026-12-24 19:20:00', unitBookingCount: 0, unitStock: 1, bookingCount: 0, occupiedBookingCount: 0, stock: 1, prices: [price({})], __typename: 'HourlySchedule', ...o });
+const account = { isLoggedIn: true, isSmsAlarm: true, csrfToken: 'CSRF-TOKEN-FOR-TEST', userId: 'tester01' };
+const supply = { hashVersion: 'v2', contact: { requesterNameItem: { supplyValue: '홍길동' }, requesterPhoneNumberItem: { unmaskedSha512Hex: 'ab'.repeat(64) } } };
+const cases = [
+  { name: '네이버페이 업체(문항 없음)', ua: UA, href: 'https://booking.naver.com/booking/12/bizes/100001/items/2000001/request', answers: {}, account, supply, slot: slot({}),
+    business: { __typename: 'Business', businessTypeId: 12, businessId: '100001', rawNames: { __typename: 'RawNames', name: '시험 방탈출', serviceName: '시험 방탈출 본점' }, addressJson: addr(null), bookingTimeUnitCode: 'RT03', translationStatusJson: null, uncompletedBookingProcessCode: 'UC01', uncompletedBookingRefundRate: 0, customFormJson: null, nPayRegStatusCode: 'PA01', nPayErrorStatus: null, refundPolicy: { refundPolicyId: 1500001, policyCode: 'RF01' }, businessResources: [{ __typename: 'BusinessResource', order: 0, resourceUrl: 'https://example.com/b.jpg' }], agencies: [], bookingConfirmCode: 'CF01' },
+    bizItem: { __typename: 'BizItem', isNPayUsed: true, bizItemId: '2000001', name: '시험 테마', isPeriodFixed: false, addressJson: addr('지하 1층'), isSeatUsed: false, paymentSettingJson: null, resources: [{ __typename: 'Resource', resourceUrl: 'https://example.com/i.jpg' }], bookingConfirmCode: 'CF01' } },
+  { name: '네이버페이 업체(결제 설정 있음, 새벽 회차)', ua: UA, href: 'https://booking.naver.com/x/request', answers: {}, account: { ...account, isSmsAlarm: false }, supply, slot: slot({ unitStartDateTime: '2026-12-24T15:05:00.000Z', unitStartTime: '2026-12-25 00:05:00', name: null, slotId: '1300000002' }),
+    business: { businessTypeId: 12, businessId: '100001', rawNames: { name: '가', serviceName: '나' }, addressJson: addr(null), bookingTimeUnitCode: 'RT03', translationStatusJson: { ko: 'done' }, uncompletedBookingProcessCode: 'UC01', uncompletedBookingRefundRate: 10, nPayRegStatusCode: 'PA01', refundPolicy: { refundPolicyId: 7 }, businessResources: null, agencies: null, bookingConfirmCode: 'CF02' },
+    bizItem: { isNPayUsed: true, bizItemId: '2000002', name: '다', isPeriodFixed: false, addressJson: addr('2층'), isSeatUsed: false, paymentSettingJson: { __typename: 'PaymentSetting', isImp: true, methods: ['CARD'] }, resources: [], bookingConfirmCode: 'CF02' } },
+  { name: '일반 업체(문항 있음, 가격 둘)', ua: UA, href: 'https://booking.naver.com/y/request', answers: { '참여인원': '3인' }, account, supply: { contact: supply.contact }, slot: slot({ name: 'A타임', prices: [price({ price: 22000, priceId: '1', bookingCount: 5 }), price({ price: 30000, priceId: '2', name: '둘' })] }),
+    business: { businessTypeId: 12, businessId: '100002', rawNames: { name: '라', serviceName: '마' }, addressJson: addr(null), bookingTimeUnitCode: 'RT00', uncompletedBookingProcessCode: 'UC02', uncompletedBookingRefundRate: 0,
+      customFormJson: [{ title: '개인정보 수집 동의', required: 'y', type: 'RADIO', options: [{ value: '동의' }] }, { title: '참여인원을 골라 주세요', required: 'y', type: 'SELECT', options: [{ value: '2인' }, { value: '3인' }] }, { title: '요청 사항', required: 'n', type: 'TEXT' }],
+      nPayErrorStatus: { originCode: 'PA00' }, refundPolicy: null, businessResources: [], agencies: [{ agencyId: 1 }], bookingConfirmCode: 'CF01' },
+    bizItem: { isNPayUsed: false, bizItemId: '2000003', name: '바', isPeriodFixed: false, addressJson: addr('3층'), isSeatUsed: false, paymentSettingJson: { isImp: false }, bookingConfirmCode: '' } },
+];
+const out = cases.map((c) => ({ ...c, expected: JSON.parse(JSON.stringify(buildInput({ business: c.business, bizItem: c.bizItem, slot: c.slot, account: c.account, supply: c.supply, ua: c.ua, href: c.href, formAnswers: c.answers }))) }));
+writeFileSync(process.argv[2], JSON.stringify(out, null, 1) + '\n');
+for (const c of out) console.log(c.name, Object.keys(c.expected).length, '개 필드', JSON.stringify(c.expected).length, '자');

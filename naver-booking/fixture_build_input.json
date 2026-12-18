@@ -1,0 +1,844 @@
+[
+ {
+  "name": "네이버페이 업체(문항 없음)",
+  "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+  "href": "https://booking.naver.com/booking/12/bizes/100001/items/2000001/request",
+  "answers": {},
+  "account": {
+   "isLoggedIn": true,
+   "isSmsAlarm": true,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "userId": "tester01"
+  },
+  "supply": {
+   "hashVersion": "v2",
+   "contact": {
+    "requesterNameItem": {
+     "supplyValue": "홍길동"
+    },
+    "requesterPhoneNumberItem": {
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+    }
+   }
+  },
+  "slot": {
+   "id": "x",
+   "name": "",
+   "slotId": "1300000001",
+   "scheduleId": "1360000001",
+   "detailScheduleId": null,
+   "unitStartDateTime": "2026-12-24T10:20:00Z",
+   "unitStartTime": "2026-12-24 19:20:00",
+   "unitBookingCount": 0,
+   "unitStock": 1,
+   "bookingCount": 0,
+   "occupiedBookingCount": 0,
+   "stock": 1,
+   "prices": [
+    {
+     "groupName": null,
+     "isDefault": false,
+     "price": 64000,
+     "priceId": "9000001",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": null,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null,
+     "__typename": "Price"
+    }
+   ],
+   "__typename": "HourlySchedule"
+  },
+  "business": {
+   "__typename": "Business",
+   "businessTypeId": 12,
+   "businessId": "100001",
+   "rawNames": {
+    "__typename": "RawNames",
+    "name": "시험 방탈출",
+    "serviceName": "시험 방탈출 본점"
+   },
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT03",
+   "translationStatusJson": null,
+   "uncompletedBookingProcessCode": "UC01",
+   "uncompletedBookingRefundRate": 0,
+   "customFormJson": null,
+   "nPayRegStatusCode": "PA01",
+   "nPayErrorStatus": null,
+   "refundPolicy": {
+    "refundPolicyId": 1500001,
+    "policyCode": "RF01"
+   },
+   "businessResources": [
+    {
+     "__typename": "BusinessResource",
+     "order": 0,
+     "resourceUrl": "https://example.com/b.jpg"
+    }
+   ],
+   "agencies": [],
+   "bookingConfirmCode": "CF01"
+  },
+  "bizItem": {
+   "__typename": "BizItem",
+   "isNPayUsed": true,
+   "bizItemId": "2000001",
+   "name": "시험 테마",
+   "isPeriodFixed": false,
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "지하 1층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "지하 1층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "paymentSettingJson": null,
+   "resources": [
+    {
+     "__typename": "Resource",
+     "resourceUrl": "https://example.com/i.jpg"
+    }
+   ],
+   "bookingConfirmCode": "CF01"
+  },
+  "expected": {
+   "businessTypeId": 12,
+   "isNPayUsed": true,
+   "businessId": "100001",
+   "businessName": "시험 방탈출",
+   "serviceName": "시험 방탈출 본점",
+   "businessAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT03",
+   "translateStatusJson": null,
+   "bizItemId": "2000001",
+   "bizItemName": "시험 테마",
+   "isPeriodFixed": false,
+   "bizItemAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "지하 1층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "지하 1층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "uncompletedBookingProcessCode": "UC01",
+   "uncompletedBookingRefundRate": 0,
+   "language": "ko",
+   "userAgentJson": {
+    "raw": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "os": "Mac OS",
+    "os_version": "10.15.7",
+    "device": "Macintosh"
+   },
+   "bookingCount": 1,
+   "price": 64000,
+   "priceTypeJson": [
+    {
+     "__typename": "Price",
+     "groupName": null,
+     "isDefault": false,
+     "price": 64000,
+     "priceId": "9000001",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": 1,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null
+    }
+   ],
+   "name": "홍길동",
+   "contactSupplyReuseRequest": {
+    "requesterPhoneNumberItem": {
+     "isReusingSupply": true,
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+     "hashVersion": "v2"
+    }
+   },
+   "customFormInputJson": [],
+   "termsVersion": "20260831",
+   "isSmsAlarm": true,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "optionCategories": [],
+   "isPostPayment": false,
+   "slotId": "1300000001",
+   "startMinute": 1160,
+   "endDate": "2026-12-24",
+   "bizItemPrice": 64000,
+   "slotName": "",
+   "hasVisitor": false,
+   "paymentSettingJson": null,
+   "extraFeeJson": {},
+   "nPayRegStatusCode": "PA01",
+   "startDate": "2026-12-24",
+   "hourBit": "",
+   "startDateTime": "2026-12-24T10:20:00.000Z",
+   "endDateTime": "2026-12-24T10:20:00.000Z",
+   "endMinute": 1160,
+   "refundPolicyId": "1500001",
+   "businessThumbImage": "https://example.com/b.jpg",
+   "isAgency": false,
+   "bizItemThumbImage": "https://example.com/i.jpg",
+   "bookingCondition": "",
+   "bookingConfirmCode": "CF01",
+   "naverPayBackUrl": "https://booking.naver.com/booking/12/bizes/100001/items/2000001/request",
+   "isAdminBooking": false,
+   "globalTimezone": "Asia/Seoul",
+   "bookingOptionJson": [],
+   "birthday": null,
+   "todayDealRate": null
+  }
+ },
+ {
+  "name": "네이버페이 업체(결제 설정 있음, 새벽 회차)",
+  "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+  "href": "https://booking.naver.com/x/request",
+  "answers": {},
+  "account": {
+   "isLoggedIn": true,
+   "isSmsAlarm": false,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "userId": "tester01"
+  },
+  "supply": {
+   "hashVersion": "v2",
+   "contact": {
+    "requesterNameItem": {
+     "supplyValue": "홍길동"
+    },
+    "requesterPhoneNumberItem": {
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+    }
+   }
+  },
+  "slot": {
+   "id": "x",
+   "name": null,
+   "slotId": "1300000002",
+   "scheduleId": "1360000001",
+   "detailScheduleId": null,
+   "unitStartDateTime": "2026-12-24T15:05:00.000Z",
+   "unitStartTime": "2026-12-25 00:05:00",
+   "unitBookingCount": 0,
+   "unitStock": 1,
+   "bookingCount": 0,
+   "occupiedBookingCount": 0,
+   "stock": 1,
+   "prices": [
+    {
+     "groupName": null,
+     "isDefault": false,
+     "price": 64000,
+     "priceId": "9000001",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": null,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null,
+     "__typename": "Price"
+    }
+   ],
+   "__typename": "HourlySchedule"
+  },
+  "business": {
+   "businessTypeId": 12,
+   "businessId": "100001",
+   "rawNames": {
+    "name": "가",
+    "serviceName": "나"
+   },
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT03",
+   "translationStatusJson": {
+    "ko": "done"
+   },
+   "uncompletedBookingProcessCode": "UC01",
+   "uncompletedBookingRefundRate": 10,
+   "nPayRegStatusCode": "PA01",
+   "refundPolicy": {
+    "refundPolicyId": 7
+   },
+   "businessResources": null,
+   "agencies": null,
+   "bookingConfirmCode": "CF02"
+  },
+  "bizItem": {
+   "isNPayUsed": true,
+   "bizItemId": "2000002",
+   "name": "다",
+   "isPeriodFixed": false,
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "2층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "2층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "paymentSettingJson": {
+    "__typename": "PaymentSetting",
+    "isImp": true,
+    "methods": [
+     "CARD"
+    ]
+   },
+   "resources": [],
+   "bookingConfirmCode": "CF02"
+  },
+  "expected": {
+   "businessTypeId": 12,
+   "isNPayUsed": true,
+   "businessId": "100001",
+   "businessName": "가",
+   "serviceName": "나",
+   "businessAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT03",
+   "translateStatusJson": {
+    "ko": "done"
+   },
+   "bizItemId": "2000002",
+   "bizItemName": "다",
+   "isPeriodFixed": false,
+   "bizItemAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "2층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "2층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "uncompletedBookingProcessCode": "UC01",
+   "uncompletedBookingRefundRate": 10,
+   "language": "ko",
+   "userAgentJson": {
+    "raw": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "os": "Mac OS",
+    "os_version": "10.15.7",
+    "device": "Macintosh"
+   },
+   "bookingCount": 1,
+   "price": 64000,
+   "priceTypeJson": [
+    {
+     "__typename": "Price",
+     "groupName": null,
+     "isDefault": false,
+     "price": 64000,
+     "priceId": "9000001",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": 1,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null
+    }
+   ],
+   "name": "홍길동",
+   "contactSupplyReuseRequest": {
+    "requesterPhoneNumberItem": {
+     "isReusingSupply": true,
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+     "hashVersion": "v2"
+    }
+   },
+   "customFormInputJson": [],
+   "termsVersion": "20260831",
+   "isSmsAlarm": false,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "optionCategories": [],
+   "isPostPayment": false,
+   "slotId": "1300000002",
+   "startMinute": 5,
+   "endDate": "2026-12-25",
+   "bizItemPrice": 64000,
+   "slotName": "",
+   "hasVisitor": false,
+   "paymentSettingJson": {
+    "__typename": "PaymentSetting",
+    "isImp": true,
+    "methods": [
+     "CARD"
+    ]
+   },
+   "extraFeeJson": {},
+   "nPayRegStatusCode": "PA01",
+   "startDate": "2026-12-25",
+   "hourBit": "",
+   "startDateTime": "2026-12-24T15:05:00.000Z",
+   "endDateTime": "2026-12-24T15:05:00.000Z",
+   "endMinute": 5,
+   "refundPolicyId": "7",
+   "isAgency": false,
+   "bookingCondition": "",
+   "bookingConfirmCode": "CF01",
+   "naverPayBackUrl": "https://booking.naver.com/x/request",
+   "isAdminBooking": false,
+   "globalTimezone": "Asia/Seoul",
+   "bookingOptionJson": [],
+   "birthday": null,
+   "todayDealRate": null
+  }
+ },
+ {
+  "name": "일반 업체(문항 있음, 가격 둘)",
+  "ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+  "href": "https://booking.naver.com/y/request",
+  "answers": {
+   "참여인원": "3인"
+  },
+  "account": {
+   "isLoggedIn": true,
+   "isSmsAlarm": true,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "userId": "tester01"
+  },
+  "supply": {
+   "contact": {
+    "requesterNameItem": {
+     "supplyValue": "홍길동"
+    },
+    "requesterPhoneNumberItem": {
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+    }
+   }
+  },
+  "slot": {
+   "id": "x",
+   "name": "A타임",
+   "slotId": "1300000001",
+   "scheduleId": "1360000001",
+   "detailScheduleId": null,
+   "unitStartDateTime": "2026-12-24T10:20:00Z",
+   "unitStartTime": "2026-12-24 19:20:00",
+   "unitBookingCount": 0,
+   "unitStock": 1,
+   "bookingCount": 0,
+   "occupiedBookingCount": 0,
+   "stock": 1,
+   "prices": [
+    {
+     "groupName": null,
+     "isDefault": false,
+     "price": 22000,
+     "priceId": "1",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": 5,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null,
+     "__typename": "Price"
+    },
+    {
+     "groupName": null,
+     "isDefault": false,
+     "price": 30000,
+     "priceId": "2",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "둘",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": null,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null,
+     "__typename": "Price"
+    }
+   ],
+   "__typename": "HourlySchedule"
+  },
+  "business": {
+   "businessTypeId": 12,
+   "businessId": "100002",
+   "rawNames": {
+    "name": "라",
+    "serviceName": "마"
+   },
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT00",
+   "uncompletedBookingProcessCode": "UC02",
+   "uncompletedBookingRefundRate": 0,
+   "customFormJson": [
+    {
+     "title": "개인정보 수집 동의",
+     "required": "y",
+     "type": "RADIO",
+     "options": [
+      {
+       "value": "동의"
+      }
+     ]
+    },
+    {
+     "title": "참여인원을 골라 주세요",
+     "required": "y",
+     "type": "SELECT",
+     "options": [
+      {
+       "value": "2인"
+      },
+      {
+       "value": "3인"
+      }
+     ]
+    },
+    {
+     "title": "요청 사항",
+     "required": "n",
+     "type": "TEXT"
+    }
+   ],
+   "nPayErrorStatus": {
+    "originCode": "PA00"
+   },
+   "refundPolicy": null,
+   "businessResources": [],
+   "agencies": [
+    {
+     "agencyId": 1
+    }
+   ],
+   "bookingConfirmCode": "CF01"
+  },
+  "bizItem": {
+   "isNPayUsed": false,
+   "bizItemId": "2000003",
+   "name": "바",
+   "isPeriodFixed": false,
+   "addressJson": {
+    "__typename": "Address",
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "3층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "3층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "paymentSettingJson": {
+    "isImp": false
+   },
+   "bookingConfirmCode": ""
+  },
+  "expected": {
+   "businessTypeId": 12,
+   "isNPayUsed": false,
+   "businessId": "100002",
+   "businessName": "라",
+   "serviceName": "마",
+   "businessAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": null,
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": null,
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "bookingTimeUnitCode": "RT00",
+   "bizItemId": "2000003",
+   "bizItemName": "바",
+   "isPeriodFixed": false,
+   "bizItemAddressJson": {
+    "jibun": "서울 가짜구 가짜동 1-1",
+    "jibunDetail": "3층",
+    "roadAddr": "서울 가짜구 가짜로 1",
+    "roadDetail": "3층",
+    "detail": null,
+    "placeName": "",
+    "posLat": 37.5399877,
+    "posLong": 127.0695901,
+    "zoomLevel": 12,
+    "address": "서울 가짜구 가짜로 1",
+    "globalAddress": null,
+    "miniMap": null
+   },
+   "isSeatUsed": false,
+   "uncompletedBookingProcessCode": "UC02",
+   "uncompletedBookingRefundRate": 0,
+   "language": "ko",
+   "userAgentJson": {
+    "raw": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "os": "Mac OS",
+    "os_version": "10.15.7",
+    "device": "Macintosh"
+   },
+   "bookingCount": 1,
+   "price": 22000,
+   "priceTypeJson": [
+    {
+     "__typename": "Price",
+     "groupName": null,
+     "isDefault": false,
+     "price": 22000,
+     "priceId": "1",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "시험 테마",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": 1,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null
+    },
+    {
+     "__typename": "Price",
+     "groupName": null,
+     "isDefault": false,
+     "price": 30000,
+     "priceId": "2",
+     "scheduleId": null,
+     "priceTypeCode": null,
+     "name": "둘",
+     "normalPrice": null,
+     "desc": null,
+     "order": 0,
+     "groupOrder": 0,
+     "slotId": "1300000001",
+     "agencyKey": null,
+     "bookingCount": 0,
+     "isImp": true,
+     "golfSlotType": null,
+     "saleStartDateTime": null,
+     "saleEndDateTime": null
+    }
+   ],
+   "name": "홍길동",
+   "contactSupplyReuseRequest": {
+    "requesterPhoneNumberItem": {
+     "isReusingSupply": true,
+     "unmaskedSha512Hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+    }
+   },
+   "customFormInputJson": [
+    {
+     "title": "개인정보 수집 동의",
+     "required": "y",
+     "type": "RADIO",
+     "options": [
+      {
+       "value": "동의"
+      }
+     ],
+     "value": "동의",
+     "originalValue": "동의"
+    },
+    {
+     "title": "참여인원을 골라 주세요",
+     "required": "y",
+     "type": "SELECT",
+     "options": [
+      {
+       "value": "2인"
+      },
+      {
+       "value": "3인"
+      }
+     ],
+     "value": "3인",
+     "originalValue": "3인"
+    },
+    {
+     "title": "요청 사항",
+     "required": "n",
+     "type": "TEXT"
+    }
+   ],
+   "termsVersion": "20260831",
+   "isSmsAlarm": true,
+   "csrfToken": "CSRF-TOKEN-FOR-TEST",
+   "optionCategories": [],
+   "isPostPayment": false,
+   "slotId": "1300000001",
+   "startMinute": 1160,
+   "endDate": "2026-12-24",
+   "bizItemPrice": 22000,
+   "slotName": "A타임",
+   "hasVisitor": false,
+   "paymentSettingJson": null,
+   "extraFeeJson": {},
+   "nPayRegStatusCode": "PA00",
+   "startDate": "2026-12-24",
+   "hourBit": "",
+   "startDateTime": "2026-12-24T10:20:00.000Z",
+   "endDateTime": "2026-12-24T10:20:00.000Z",
+   "endMinute": 1160,
+   "refundPolicyId": null,
+   "isAgency": true,
+   "bookingCondition": "",
+   "bookingConfirmCode": "CF01",
+   "naverPayBackUrl": "",
+   "isAdminBooking": false,
+   "globalTimezone": "Asia/Seoul",
+   "bookingOptionJson": [],
+   "birthday": null,
+   "todayDealRate": null
+  }
+ }
+]

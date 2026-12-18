@@ -1,11 +1,11 @@
 # auto-escape
 
-방탈출 예약 도우미 — 키이스케이프·제로월드 다이브·둠이스케이프·비트포비아 던전을 한 프로그램(`AutoEscape.exe`)의 탭으로 씁니다.
+방탈출 예약 도우미 — 키이스케이프·제로월드 다이브·둠이스케이프·비트포비아 던전·네이버 예약을 한 프로그램(`AutoEscape.exe`)의 탭으로 씁니다.
 
 ## 준비물
 
 - **Windows** 컴퓨터, 인터넷 연결
-- **Google Chrome**: 키이스케이프·제로월드 다이브·비트포비아 던전에 필요합니다(둠이스케이프는 불필요).
+- **Google Chrome**: 키이스케이프·제로월드 다이브·비트포비아 던전·네이버 예약에 필요합니다(둠이스케이프는 불필요).
 
 ## 내려받기
 
@@ -27,7 +27,7 @@
 
 ## 브랜드 고르기
 
-- 창 위의 **탭**(키이스케이프 / 제로월드 다이브 / 둠이스케이프 / 비트포비아 던전)으로 브랜드를 고릅니다. 처음 고르는 탭은 그때 불러옵니다.
+- 창 위의 **탭**(키이스케이프 / 제로월드 다이브 / 둠이스케이프 / 비트포비아 던전 / 네이버 예약)으로 브랜드를 고릅니다. 처음 고르는 탭은 그때 불러옵니다.
 - 예약 대기를 걸어 둔 채 다른 탭으로 옮겨도 대기는 계속됩니다.
 - 창을 닫을 때는 진행 중인 브랜드마다 확인 창이 뜹니다. 한 탭에서 **예**를 누르면 그 대기는 바로 취소되니, 다른 탭에서 **아니오**를 눌러도 되살아나지 않습니다.
 
@@ -37,6 +37,7 @@
 - [제로월드 다이브](zero-dive/README.md)
 - [둠이스케이프](doom-escape/README.md)
 - [비트포비아 던전](xdungeon/README.md)
+- [네이버 예약](naver-booking/README.md)
 
 ## 개발자용
 
@@ -44,4 +45,5 @@
 - 테스트: 각 폴더에서 `python -m unittest ...`, 저장소 최상단에서 `python -m unittest test_app`
 - 빌드·릴리스: [keyescape/DEVELOP.md](keyescape/DEVELOP.md)
 - 플레이33·지구별 오픈 시각 예약(Mac 명령줄, 앱과 별개): [api-booker/README.md](api-booker/README.md)
-- 네이버 예약 오픈 시각 예약(Mac 명령줄, 앱과 별개): [naver-booking-requester/README.md](naver-booking-requester/README.md)
+- 네이버 예약 탭의 구조와 설계 배경: [docs/architecture/naver-booking-tab.md](docs/architecture/naver-booking-tab.md)
+- 네이버 예약 오픈 시각 예약의 Mac 명령줄판(탭의 원본, 예약 API 실측 기록): [naver-booking-requester/README.md](naver-booking-requester/README.md)

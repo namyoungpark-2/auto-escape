@@ -1,9 +1,11 @@
-# 통합 exe(AutoEscape) 빌드 전용. 네 폴더 런타임 범위를 모으고 여기서 정확한 버전으로 고정한다.
+# 통합 exe(AutoEscape) 빌드 전용. 브랜드 폴더들의 런타임 범위를 모으고 여기서 정확한 버전으로 고정한다.
 -r keyescape/requirements.txt
 -r zero-dive/requirements.txt
 -r doom-escape/requirements.txt
 -r xdungeon/requirements.txt
+-r naver-booking/requirements.txt
 requests==2.34.2
 selenium==4.54.0
+websocket-client==1.9.2
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.10
