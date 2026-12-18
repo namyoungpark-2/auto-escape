@@ -43,10 +43,6 @@ jobs:
         working-directory: xdungeon
         run: python -m unittest -v test_xdungeon
 
-      - name: Unit tests (naver-booking)
-        working-directory: naver-booking
-        run: python -m unittest -v test_naver
-
       - name: Unit tests (unified)
         run: python -m unittest -v test_app
 
@@ -54,9 +50,8 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
           --name AutoEscape
-          --paths keyescape --paths zero-dive --paths doom-escape --paths xdungeon --paths naver-booking
+          --paths keyescape --paths zero-dive --paths doom-escape --paths xdungeon
           --hidden-import keyescape.app --hidden-import zero-dive.app --hidden-import doom-escape.app --hidden-import xdungeon.app
-          --hidden-import naver-booking.app
           --hidden-import selenium.webdriver.chrome.webdriver
           --runtime-hook keyescape/rthook_certs.py
           app.py
@@ -66,11 +61,10 @@ jobs:
           $l = pyi-archive_viewer --list --recursive --brief dist/AutoEscape.exe | Out-String
           if ($l -notmatch 'selenium.webdriver.common.windows.selenium-manager\.exe') { throw 'selenium-manager.exe missing' }
           foreach ($m in 'selenium.webdriver.chrome.webdriver', 'requests', 'reserve', 'reserve_wait', 'captcha', 'api',
-                         'zeroworld_fire', 'doom_fire', 'xdungeon_fire', 'keyescape.app', 'zero-dive.app', 'doom-escape.app', 'xdungeon.app',
-                         'naver_fire', 'naver_queries', 'websocket', 'naver-booking.app') {
+                         'zeroworld_fire', 'doom_fire', 'xdungeon_fire', 'keyescape.app', 'zero-dive.app', 'doom-escape.app', 'xdungeon.app') {
             if ($l -notmatch ('(?m)^\s*' + [regex]::Escape($m) + '\s*$')) { throw "$m missing" }
           }
-          if ($l -match 'keyescape_gui|zerodive_gui|doomescape_gui|xdungeon_gui|naverbooking_gui') { throw 'profile file bundled' }
+          if ($l -match 'keyescape_gui|zerodive_gui|doomescape_gui|xdungeon_gui') { throw 'profile file bundled' }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -86,5 +80,63 @@ jobs:
           "window titles: [$t]"
           $dead = $p.HasExited
           Get-Process -Name AutoEscape -ErrorAction SilentlyContinue | Stop-Process -Force
+          if ($dead) { throw "exe exited early (code $($p.ExitCode))" }
+          if ($t -and $t -notmatch '\p{IsHangulSyllables}') { throw "unexpected window (error dialog?): $t" }
+
+  # 네이버 예약 도우미: 통합 exe 와 따로 뽑는 단독 프로그램(naver-booking/app.py → NaverBooking.exe)
+  naver:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: naver-booking
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install pip==26.2.2
+          python -m pip install -r requirements-build.txt
+
+      - name: Unit tests (naver-booking)
+        run: python -m unittest -v test_naver
+
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx
+          --name NaverBooking
+          app.py
+
+      - name: Check bundle contents
+        run: |
+          $l = pyi-archive_viewer --list --recursive --brief dist/NaverBooking.exe | Out-String
+          foreach ($m in 'requests', 'websocket', 'naver_fire', 'naver_queries') {
+            if ($l -notmatch ('(?m)^\s*' + [regex]::Escape($m) + '\s*$')) { throw "$m missing" }
+          }
+          if ($l -notmatch 'cacert\.pem') { throw 'certifi bundle missing' }
+          if ($l -match 'naverbooking_gui|fixture_build_input') { throw 'profile or test file bundled' }
+          if ($l -match 'selenium|keyescape|zeroworld|doom_fire|xdungeon') { throw 'other brand bundled' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NaverBooking-windows
+          path: naver-booking/dist/NaverBooking.exe
+          if-no-files-found: error
+
+      - name: Smoke run (20s)
+        run: |
+          $p = Start-Process dist\NaverBooking.exe -PassThru
+          Start-Sleep -Seconds 20
+          $t = (Get-Process -Name NaverBooking -ErrorAction SilentlyContinue | ForEach-Object MainWindowTitle | Where-Object { $_ }) -join ' | '
+          "window titles: [$t]"
+          $dead = $p.HasExited
+          Get-Process -Name NaverBooking -ErrorAction SilentlyContinue | Stop-Process -Force
           if ($dead) { throw "exe exited early (code $($p.ExitCode))" }
           if ($t -and $t -notmatch '\p{IsHangulSyllables}') { throw "unexpected window (error dialog?): $t" }

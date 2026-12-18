@@ -41,6 +41,8 @@ GitHub에 올린 뒤(`git push`) 빌드를 실행하고 결과를 받는다. 네
 
 웹에서는 저장소 → Actions → build-windows → Run workflow를 누른다. 끝나면 실행 페이지 아래 Artifacts에서 받는다.
 
+같은 워크플로의 `naver` 작업이 네이버 예약 도우미(`naver-booking/app.py`)를 따로 묶어 `NaverBooking.exe`를 만든다. 받을 때는 `gh run download "$RUN" --name NaverBooking-windows --dir dist-win`.
+
 ## 릴리스 올리기 (친구에게 배포)
 1. Windows exe: 위 "Windows exe 만들기와 받기"대로 Actions를 돌리고 `AutoEscape-windows`를 받으면 `AutoEscape.exe`가 나온다.
 2. Mac: `./build_mac.sh`를 실행하면 `keyescape/dist/KeyEscape-mac-arm64.zip`이 나온다.

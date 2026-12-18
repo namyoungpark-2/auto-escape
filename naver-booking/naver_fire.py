@@ -1,8 +1,8 @@
 """네이버 예약 오픈 시각 예약. 전용 크롬에 사람이 네이버 로그인을 해 두면 그 탭 안에서 예약 API 를 호출한다.
 
-naver-booking-requester/book.mjs(연속 발사 방식)의 파이썬판이다. 규칙의 근거(실측)는 그 폴더 README 에 있다.
- - 서버는 한 계정의 확정 요청을 한 번 심사하면(거절 포함) 약 3초 동안 다음 요청을 Duplicated 로 돌려보낸다.
- - 그래서 오픈 전에는 조회만 하고, 정한 시각(오픈 기준 send_ms)에 첫 확정 요청을 보낸 뒤 gap_ms 간격으로 계속 보낸다.
+naver-booking-requester/book.mjs(반복 요청 방식)의 파이썬판이다. 규칙의 근거(실측)는 그 폴더 README 에 있다.
+ - 서버는 한 계정의 예약 요청을 한 번 심사하면(거절 포함) 약 3초 동안 다음 요청을 Duplicated 로 돌려보낸다.
+ - 그래서 오픈 전에는 조회만 하고, 정한 시각(오픈 기준 send_ms)에 첫 예약 요청을 보낸 뒤 gap_ms 간격으로 계속 보낸다.
    튕긴 요청은 락을 늘리지 않으므로 락이 풀리는 순간 가장 먼저 닿은 1건이 다시 심사받는다.
  - 결제는 사람이 한다. 성공하면 그 탭을 결제 화면으로 보낸다.
 """
@@ -31,7 +31,7 @@ PORT = int(os.environ.get("NAVER_BOOKING_PORT", "9345"))   # 전용 크롬의 �
 PROFILE = os.path.expanduser("~/naver_booking_chrome")     # 전용 크롬 사용자 폴더(네이버 로그인이 여기 남는다)
 KST = dt.timezone(dt.timedelta(hours=9))
 LEAD = 30000          # 오픈 몇 ms 전부터 1초 간격으로 조회할지
-STREAM_FOR = 30000    # 오픈 뒤 몇 ms 까지 연속 발사할지
+STREAM_FOR = 30000    # 오픈 뒤 몇 ms 까지 예약 요청을 되풀이할지
 NOW_DELAY = 3000      # 오픈 시각 없이 '지금 바로' 시도할 때 준비에 쓰는 시간(ms)
 PREP = 80000          # 오픈 몇 ms 전에 마지막 준비(시계 재측정·정보 갱신)를 시작할지
 CHECK_EVERY = 600000  # 기다리는 동안 탭·로그인을 점검하는 간격(ms)
@@ -426,7 +426,7 @@ def load_state(tab, biz, item, label=None, timeout=15):
     return st
 
 
-# ---------------------------------------------------------------- 확정 요청 본문 (화면 코드의 조립 규칙과 같게)
+# ---------------------------------------------------------------- 예약 요청 본문 (화면 코드의 조립 규칙과 같게)
 class _Undef:
     """JS 의 undefined. JSON 으로 만들 때 그 키는 빠진다."""
 
@@ -495,7 +495,7 @@ def build_input(business, biz_item, slot, acc, sup, ua, href, answers=None):
             value = opts[0]["value"]
         can = " (가능: %s)" % ", ".join(str(o["value"]) for o in opts) if isinstance(opts, list) else ""
         if value is UNDEF and f.get("required") == "y":
-            raise Abort("필수 문항의 답이 없습니다: %s%s — '문항 답' 칸에 '제목=값'으로 적으세요." % (f["title"], can))
+            raise Abort("필수 문항의 답이 없습니다: %s%s — [문항 답] 칸에 '제목=값'으로 적으세요." % (f["title"], can))
         if value is not UNDEF and isinstance(opts, list) and not any(o["value"] == value for o in opts):
             raise Abort("\"%s\" 에 없는 선택지: %s%s" % (f["title"], value, can))
         forms.append(f if value is UNDEF else {**f, "value": value, "originalValue": value})
@@ -579,6 +579,20 @@ def mins(t):
 
 def slots_text(hs):
     return " ".join("%s(%s/%s)" % (hm(h), h.get("unitBookingCount"), h.get("unitStock")) for h in hs) or "없음"
+
+
+def secs(ms):
+    """밀리초를 초 글자로: 400 → '0.4', 150 → '0.15', 2000 → '2'"""
+    return ("%.3f" % (ms / 1000)).rstrip("0").rstrip(".")
+
+
+def send_text(ms):
+    """첫 요청 시점을 말로: -400 → '오픈 0.4초 전', 0 → '오픈 정각', 50 → '오픈 0.05초 후'"""
+    return "오픈 정각" if ms == 0 else "오픈 %s초 %s" % (secs(abs(ms)), "전" if ms < 0 else "후")
+
+
+def fallback_text(fallback):
+    return {"": "안 함", "any": "가까운 시각 순으로 아무 회차"}.get(fallback, fallback)
 
 
 def mask_id(acc):
@@ -694,7 +708,7 @@ class Run:
         log("[%s] %s" % (self.ck.stamp(), m))
 
     def pause(self, sec):
-        """쉰다. 확정 요청을 보내기 전까지는 중단을 받아들인다."""
+        """쉰다. 예약 요청을 보내기 전까지는 중단을 받아들인다."""
         if sec <= 0:
             return
         if self.sending:
@@ -771,7 +785,7 @@ class Run:
         return ""
 
     def back_home(self):
-        """갱신이 실패했어도 탭은 예약 사이트에 있어야 한다(조회·확정 요청을 그 탭에서 보낸다)."""
+        """갱신이 실패했어도 탭은 예약 사이트에 있어야 한다(조회·예약 요청을 그 탭에서 보낸다)."""
         try:
             for _ in range(2):
                 h = self.host()
@@ -852,11 +866,11 @@ class Run:
         self.logged_out = False   # 한 번만 본다
         acc = account(self.tab, 3)
         if not (acc or {}).get("isLoggedIn"):
-            self.log("경고: 아직 로그인이 안 돼 있습니다. 이대로면 확정 요청이 거절됩니다.")
+            self.log("경고: 아직 로그인이 안 돼 있습니다. 이대로면 예약 요청이 거절됩니다.")
             return
         self.acc, self.sup = acc, supply(self.tab, self.a.biz, self.a.item, 3) or self.sup
         self.slot = self.input = None   # 다음 조회에서 본문을 다시 만든다
-        self.log("다시 로그인된 것을 확인했습니다. 본문을 새로 만듭니다.")
+        self.log("다시 로그인된 것을 확인했습니다. 신청서를 새로 만듭니다.")
         self.on_event("login_ok")
 
     # ---- 조회
@@ -868,12 +882,12 @@ class Run:
         def got(r, t1):
             hs = hourly_of(r)
             shown = slots_text(hs) if hs is not None else "실패 %s" % str(r.get("text"))[:120]
-            self.log("조회 #%d (%s 발송, %dms): %s" % (n, at, t1 - t, shown))
+            self.log("조회 #%d (%s 보냄, 응답 %dms): %s" % (n, at, t1 - t, shown))
             s = next((h for h in hs or [] if hm(h) == self.a.time), None)
             if s and not self.slot:
                 try:
                     self.slot, self.input = s, self.build(s)
-                    self.log("회차 발견·본문 조립 완료: %s slotId=%s 예약 %s/%s (조회 #%d)"
+                    self.log("회차 발견·신청서 준비 완료: %s slotId=%s 예약 %s/%s (조회 #%d)"
                              % (s["unitStartTime"], s["slotId"], s.get("unitBookingCount"), s.get("unitStock"), n))
                 except Abort as e:
                     self.slot, self.build_err = None, str(e)
@@ -893,9 +907,9 @@ class Run:
             self.drain()
         return box[0] if box else None
 
-    # ---- 확정 요청
+    # ---- 예약 요청
     def one(self, body, label, cb):
-        """확정 요청 1건. cb({data, sent} | {sent, code, limited, judged})"""
+        """예약 요청 1건. cb({data, sent} | {sent, code, limited, judged})"""
         self.sent += 1
         i, t, sent = self.sent, now_ms(), self.ck.srv()
         at = self.ck.stamp(sent)
@@ -903,14 +917,14 @@ class Run:
         def got(r, t1):
             data = dig(r, "json", "data", "submitBooking")
             if isinstance(data, dict) and data.get("bookingId"):
-                self.log("✔ %s 예약 성공 (확정 #%d, %s 발송, %dms): bookingId=%s %s"
+                self.log("✔ %s 예약 성공 (예약 요청 #%d, %s 보냄, 응답 %dms): bookingId=%s %s"
                          % (label, i, at, t1 - t, data["bookingId"], json.dumps(data, ensure_ascii=False)[:300]))
                 return cb({"data": data, "sent": sent})
             errs = dig(r, "json", "errors")
             code = (" / ".join(str(dig(e, "extensions", "code") or dig(e, "message")) for e in errs)
                     if isinstance(errs, list) else "HTTP %s" % r.get("status"))
             text = r.get("text") or json.dumps(r.get("json"), ensure_ascii=False)
-            self.log("✗ %s 확정 #%d 거절 (%s 발송, %dms): %s%s"
+            self.log("✗ %s 예약 요청 #%d 거절 (%s 보냄, 응답 %dms): %s%s"
                      % (label, i, at, t1 - t, code, "" if code == "Duplicated" else " :: " + str(text)[:300]))
             limited = r.get("status") == 429 or '"status":429' in (r.get("text") or "")
             cb({"sent": sent, "code": code, "limited": limited,
@@ -958,7 +972,7 @@ class Run:
                 try:
                     bodies[t] = self.build(cand[0])
                 except Exception as e:
-                    self.log("대체 회차 %s 본문 조립 실패: %s" % (t, e))
+                    self.log("대체 회차 %s 신청서 만들기 실패: %s" % (t, e))
                     bad.add(t)
                     return None
             return t
@@ -1001,7 +1015,7 @@ class Run:
             self.poll(got)
 
         refresh()
-        fire()   # 겨냥한 첫 발
+        fire()   # 정한 시점의 첫 요청
         nxt, nxt_poll = first + s.gap, first + 400
         while True:
             time.sleep(max(1, min(10, min(nxt, nxt_poll) - ck.srv())) / 1000)
@@ -1016,7 +1030,7 @@ class Run:
                 self.why = "남은 회차가 없습니다"
                 break
             if not a.fallback and a.time in bad:
-                self.why = "목표 회차가 마감됐습니다 (대체 회차 설정 없음)"
+                self.why = "목표 회차가 마감됐습니다 (대체 회차는 잡지 않는 설정)"
                 break
             if now >= nxt_poll:
                 refresh()
@@ -1035,7 +1049,7 @@ class Run:
             return s.won
         if s.fatal:
             self.why = "로그인·계정 문제 (%s)" % s.fatal
-        self.log("연속 발사 종료 (%d건 발송, 심사 %d건, 마감 확인 %s): %s"
+        self.log("요청 끝 (보낸 예약 요청 %d건 중 서버가 판정한 것 %d건, 마감 확인된 회차 %s): %s"
                  % (s.n, s.judged, " ".join(sorted(bad)) or "없음", self.why))
         return None
 
@@ -1058,12 +1072,13 @@ class Run:
         if self.now and a.open_ms is not None:
             self.log("오픈 시각이 이미 지났습니다. 지금 바로 시도합니다.")
         name = self.st["bizItem"]["name"]
-        note = "  [드라이런: 확정 요청은 보내지 않음]" if a.dry else ""
+        note = "  [연습 모드: 예약 요청은 보내지 않음]" if a.dry else ""
         self.log("대상: %s / %s / %s %s%s" % (dig(self.st, "business", "rawNames", "serviceName"), name, a.day, a.time, note))
-        self.log("계정: %s. 오픈 %s, 발사 타이밍 오픈 %+dms, 연속 발사 %dms 간격(오픈 뒤 %d초까지)%s. 상품 오픈 설정: %s"
+        self.log("계정: %s. 오픈 %s, 첫 요청 %s, 이후 %s초마다 다시 보냄(오픈 뒤 %d초까지)%s. 상품 오픈 설정: %s"
                  % (mask_id(self.acc), "없음(지금 바로)" if self.now else
                     dt.datetime.fromtimestamp(self.open_at / 1000, KST).strftime("%Y-%m-%d %H:%M:%S"),
-                    a.send_ms, a.gap_ms, STREAM_FOR // 1000, ", 마감되면 대체 회차 %s" % a.fallback if a.fallback else "",
+                    send_text(a.send_ms), secs(a.gap_ms), STREAM_FOR // 1000,
+                    ", 마감 시 대체 회차: %s" % fallback_text(a.fallback) if a.fallback else "",
                     json.dumps(dig(self.st, "bizItem", "bookableSettingJson"), ensure_ascii=False)))
         probe = None   # 지금 있는 아무 회차로 본문을 미리 만들어 본다 (문항 답 누락 같은 문제를 지금 드러내려고)
         for i in range(8):
@@ -1073,7 +1088,7 @@ class Run:
                 break
         if probe:
             b = self.build(probe)
-            self.log("본문 미리 만들기 성공 (%d개 필드). 문항 답: %s 가격 %s"
+            self.log("신청서 미리 만들기 성공 (%d개 항목). 문항 답: %s 가격 %s"
                      % (len(b), json.dumps([[f.get("title"), f.get("value")] for f in b["customFormInputJson"]],
                                            ensure_ascii=False), b["price"]))
         else:
@@ -1118,8 +1133,8 @@ class Run:
                     self.relogin()
             t += 1000
         fire_at = self.open_at + a.send_ms
-        self.log("겨냥: 오픈 %+dms = 서버 %s 발송 (편도 %dms 추정 → 도착 예상 오픈 %+dms). 시계 오차 ±%dms"
-                 % (a.send_ms, ck.stamp(fire_at), ck.one_way, a.send_ms + ck.one_way, ck.err))
+        self.log("첫 요청 예정: %s = 서버 시각 %s 에 보냄 (가는 데 약 %dms → 서버에는 %s 도착 예상). 시계 오차 ±%dms"
+                 % (send_text(a.send_ms), ck.stamp(fire_at), ck.one_way, send_text(a.send_ms + ck.one_way), ck.err))
         self.until(min(self.open_at - 400, fire_at - 350))
         self.poll()   # 연결 데우기 겸 마지막 조회
         self.pause(0.001)
@@ -1142,13 +1157,13 @@ class Run:
         time.sleep(1.5)   # 날아가 있는 조회 응답을 받아 기록에 남긴다
         self.drain()
         if a.dry:
-            self.log("[드라이런] 실제 확정 요청은 보내지 않았습니다 (가짜 응답, 조회 %d회·확정 %d건)." % (self.polls, self.sent))
-            return bool(won), ("드라이런 끝: 가짜 응답으로 %s 회차까지 진행했습니다. 실제 예약은 만들지 않았습니다." % won["t"]
-                               if won else "드라이런 끝: %s" % (self.why or "목표 회차를 찾지 못했습니다"))
+            self.log("[연습 모드] 실제 예약 요청은 보내지 않았습니다 (가짜 응답, 조회 %d회·예약 요청 %d건)." % (self.polls, self.sent))
+            return bool(won), ("연습 끝: 가짜 응답으로 %s 회차까지 진행했습니다. 실제 예약은 만들지 않았습니다." % won["t"]
+                               if won else "연습 끝: %s" % (self.why or "목표 회차를 찾지 못했습니다"))
         if not won:
             hs = hourly(self.tab, a.biz, a.item, a.day)
             self.log("현재 %s: %s" % (a.day, slots_text(hs or [])))
-            return False, "예약 실패: %s.\n네이버 예약 내역에서 한 번 더 확인하세요." % (self.why or "확정 요청을 보내지 못했습니다")
+            return False, "예약 실패: %s.\n네이버 예약 내역에서 한 번 더 확인하세요." % (self.why or "예약 요청을 보내지 못했습니다")
         data = won["data"]
         url = data.get("url")   # 네이버페이 업체는 { pc, mobile } 묶음으로 온다
         pay = url if isinstance(url, str) else (dig(url, "pc") or dig(url, "mobile"))

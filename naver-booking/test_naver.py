@@ -2,9 +2,12 @@
 import datetime as dt
 import json
 import math
+import os
 import pathlib
+import socket
 import threading
 import time
+import tkinter as tk
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -81,8 +84,8 @@ class BuildInputTest(Base):
 
 class ParseTest(Base):
     OK = dict(url="https://booking.naver.com/booking/12/bizes/843881/items/6627331?startDate=2026-12-25", day="2026-12-25",
-              time_="09:40 (0/1)", open_at="2026-12-19 00:00:00", send="-400", gap="150", fallback="안 함", answers="",
-              dry=False, now=dt.datetime(2026, 12, 18, 10, 0, tzinfo=nf.KST))
+              time_="09:40 (0/1)", open_at="2026-12-19 00:00:00", first="0.4", side="전", every="0.15", fallback="안 함",
+              answers="", dry=False, now=dt.datetime(2026, 12, 18, 10, 0, tzinfo=nf.KST))
 
     def test_url(self):
         self.assertEqual(nf.parse_url("https://m.booking.naver.com/booking/12/bizes/1/items/22"), ("1", "22"))
@@ -104,15 +107,30 @@ class ParseTest(Base):
                          ("843881", "6627331", "2026-12-25", "09:40", -400, 150, "", {}, False))
         self.assertEqual(a.open_ms, nf.open_ms("2026-12-19 00:00:00"))
         a = app.check_start(**{**self.OK, "open_at": "", "fallback": app.FALLBACK[1], "answers": "참여인원=2인, 경로 = 지인",
-                               "send": " 20 "})
+                               "first": " 0.02 ", "side": "후"})
         self.assertEqual((a.open_ms, a.fallback, a.answers, a.send_ms), (None, "any", {"참여인원": "2인", "경로": "지인"}, 20))
         self.assertEqual(app.check_start(**{**self.OK, "fallback": "20:55, 17:45"}).fallback, "20:55,17:45")
         for bad, msg in (({"url": "x"}, "상품 주소"), ({"day": "12/25"}, "날짜"), ({"day": "2026-12-17"}, "지난 날짜"),
-                         ({"time_": "9시"}, "회차"), ({"send": "빨리"}, "발사 타이밍"), ({"send": "-1600"}, "발사 타이밍"),
-                         ({"gap": "10"}, "간격"), ({"fallback": "저녁"}, "대체 회차"), ({"answers": "2인"}, "문항 답"),
+                         ({"time_": "9시"}, "회차"), ({"first": "빨리"}, "첫 요청 시점"), ({"first": "-0.4"}, "첫 요청 시점"),
+                         ({"first": "1.6"}, "1.5초 전"), ({"first": "400"}, "단위는 초"), ({"side": "뒤"}, "전인지 후인지"),
+                         ({"first": "5.1", "side": "후"}, "5초 후"), ({"first": "nan"}, "첫 요청 시점"),
+                         ({"every": "0.01"}, "간격"), ({"every": "150"}, "간격"), ({"every": "빨리"}, "간격"),
+                         ({"fallback": "저녁"}, "대체 회차"), ({"answers": "2인"}, "문항 답"),
                          ({"open_at": "자정"}, "오픈 시각")):
             with self.assertRaisesRegex(ValueError, msg):
                 app.check_start(**{**self.OK, **bad})
+
+    def test_seconds_in_words(self):
+        """초로 받은 값을 ms 로, ms 를 다시 말로."""
+        for first, side, ms, text in (("0.4", "전", -400, "오픈 0.4초 전"), ("1.5", "전", -1500, "오픈 1.5초 전"),
+                                      ("0", "전", 0, "오픈 정각"), ("0", "후", 0, "오픈 정각"),
+                                      ("0.05", "후", 50, "오픈 0.05초 후"), ("5", "후", 5000, "오픈 5초 후")):
+            a = app.check_start(**{**self.OK, "first": first, "side": side})
+            self.assertEqual((a.send_ms, nf.send_text(a.send_ms)), (ms, text))
+        self.assertEqual([nf.secs(x) for x in (150, 50, 2000, 1234)], ["0.15", "0.05", "2", "1.234"])
+        self.assertEqual(app.check_start(**{**self.OK, "every": "0.3"}).gap_ms, 300)
+        self.assertEqual(app.FALLBACK, [nf.fallback_text(""), nf.fallback_text("any")])
+        self.assertEqual(nf.fallback_text("20:55,17:45"), "20:55,17:45")
 
     def test_next_midnight(self):
         self.assertEqual(app.next_midnight(dt.datetime(2026, 12, 31, 23, 59, tzinfo=nf.KST)), "2027-01-01 00:00:00")
@@ -208,11 +226,11 @@ class TabTest(Base):
 
 
 class Server:
-    """가짜 예약 서버. 한 계정의 확정 요청을 심사하면(거절 포함) 3초 동안 다음 요청을 Duplicated 로 돌려보낸다."""
+    """가짜 예약 서버. 한 계정의 예약 요청을 심사하면(거절 포함) 3초 동안 다음 요청을 Duplicated 로 돌려보낸다."""
 
     def __init__(self, ck, open_at, slots, taken=(), delay=0, hidden=False):
         self.ck, self.open_at, self.slots, self.taken = ck, open_at, slots, set(taken)
-        self.delay, self.hidden = delay, hidden   # delay: 확정 응답이 늦게 오는 시간(초), hidden: 오픈 전에는 재고 0/0
+        self.delay, self.hidden = delay, hidden   # delay: 예약 요청의 응답이 늦게 오는 시간(초), hidden: 오픈 전에는 재고 0/0
         self.judged_at, self.judged, self.dup, self.received, self.lock = -math.inf, [], 0, [], threading.Lock()
 
     def hourly(self, cb):
@@ -274,7 +292,7 @@ class StreamTest(Base):
         self.assertEqual([c for _, _, c in srv.judged], ["BizItem is not opened.", None])
         self.assertGreater(srv.dup, 20)   # 락 동안 보낸 것은 전부 Duplicated (락을 늘리지 않는다)
         self.assertLess(srv.judged[1][0] - srv.judged[0][0], 3200)   # 락이 풀리고 0.2초 안에 다시 심사
-        self.assertIn("✗ 시험 19:20 확정 #1 거절", "\n".join(self.logs))
+        self.assertIn("✗ 시험 19:20 예약 요청 #1 거절", "\n".join(self.logs))
 
     def test_fallback_any_takes_nearest_free(self):
         """목표 회차를 남이 잡았으면(RT47) 락이 풀리는 순간 남은 회차 중 목표와 가장 가까운 것을 잡는다(같으면 늦은 쪽)."""
@@ -294,7 +312,7 @@ class StreamTest(Base):
         self.assertNotIn("보낼 회차 전환", "\n".join(self.logs))
 
     def test_fallback_still_switches_during_lock(self):
-        """이른 발사로 락이 걸린 사이 남이 목표 회차를 잡았으면, 락이 풀리는 순간 바로 대체 회차를 심사받게 한다(목표를 한 번 더 보내 3초를 버리지 않는다)."""
+        """이른 첫 요청로 락이 걸린 사이 남이 목표 회차를 잡았으면, 락이 풀리는 순간 바로 대체 회차를 심사받게 한다(목표를 한 번 더 보내 3초를 버리지 않는다)."""
         r, srv, won, took = self.stream(-200, fallback="any", taken=("S1920",))
         self.assertEqual(won["t"], "20:55")
         self.assertEqual([(s, c) for _, s, c in srv.judged], [("S1920", "BizItem is not opened."), ("S2055", None)])
@@ -323,7 +341,7 @@ class StreamTest(Base):
 
 
 class RunTest(Base):
-    """준비 → 대기 → 조회 → 발사 → 결과까지 전체 흐름 (가짜 탭)."""
+    """준비 → 대기 → 조회 → 예약 요청 → 결과까지 전체 흐름 (가짜 탭)."""
 
     def run_flow(self, dry, acc=None, hs=None, eval_async=None, accs=None, **over):
         c = FIXTURE[0]
@@ -354,22 +372,22 @@ class RunTest(Base):
     def test_dry_run_now(self):
         ok, msg = self.run_flow(dry=True)
         self.assertTrue(ok)
-        self.assertIn("드라이런 끝", msg)
+        self.assertIn("연습 끝", msg)
         self.assertIn("19:20", msg)
         self.assertEqual(self.events, ["send"])
-        self.tab.evaluate_async.assert_not_called()   # 드라이런은 확정 요청을 크롬으로 보내지 않는다
+        self.tab.evaluate_async.assert_not_called()   # 연습 모드은 예약 요청을 크롬으로 보내지 않는다
         self.assertEqual(self.r.input["slotId"], FIXTURE[0]["slot"]["slotId"])
-        self.assertIn("본문 미리 만들기 성공 (54개 필드)", "\n".join(self.logs))
+        self.assertIn("신청서 미리 만들기 성공 (54개 항목)", "\n".join(self.logs))
 
     def test_dry_run_with_open_time(self):
-        """오픈 시각이 있는 흐름: 대기 중 점검 → 직전 갱신 → 오픈 전 조회 → 이른 발사는 '오픈 전' 거절(가짜) → 락이 풀리면 성공(가짜)."""
+        """오픈 시각이 있는 흐름: 대기 중 점검 → 직전 갱신 → 오픈 전 조회 → 이른 첫 요청은 '오픈 전' 거절(가짜) → 락이 풀리면 성공(가짜)."""
         for k, v in (("PREP", 4500), ("CHECK_EVERY", 300), ("NAP", 300), ("REFRESH_MIN", 800), ("LEAD", 3500)):
             mock.patch.object(nf, k, v).start()
         ok, msg = self.run_flow(dry=True, open_ms=round(nf.now_ms() + 6000))
         text = "\n".join(self.logs)
         self.assertTrue(ok)
         self.assertIn("직전 갱신 완료 (로그인 True", text)
-        self.assertRegex(text, "확정 #1 거절 .*BizItem is not opened")
+        self.assertRegex(text, "예약 요청 #1 거절 .*BizItem is not opened")
         self.assertIn("예약 성공", text)
         self.assertGreaterEqual(self.account.call_count, 3)   # 준비 + 대기 중 점검 + 직전 갱신
         self.assertGreaterEqual(text.count("조회 #"), 3)
@@ -451,6 +469,149 @@ class RunTest(Base):
         ok, msg = self.run_flow(dry=True, hs=[slot("17:45")])
         self.assertFalse(ok)
         self.assertIn("19:20 이 없습니다 (있는 회차: 17:45)", msg)
+
+
+class AppTest(unittest.TestCase):
+    """화면: 크롬·네트워크 없이 만들어지고, 보내는 시점을 초와 전·후로 받는다."""
+
+    URL = "https://booking.naver.com/booking/12/bizes/1/items/2"
+
+    def setUp(self):
+        mock.patch.object(nf, "log", nf.log).start()   # App 이 바꿔 끼우는 것을 끝나고 되돌린다
+        mock.patch.object(app, "load_profile", return_value=None).start()
+        mock.patch.object(app, "WAIT_LOG", os.devnull).start()   # 실제 로그 파일에 쓰지 않게
+        mock.patch.object(app.App, "_alert").start()
+        self.chrome = mock.patch.object(nf, "ensure_chrome").start()
+        self.run_ = mock.patch.object(nf, "run").start()
+        self.save = mock.patch.object(app, "save_profile").start()
+        self.warn = mock.patch.object(app.messagebox, "showwarning").start()
+        self.addCleanup(mock.patch.stopall)
+        self.r = tk.Tk()
+        self.r.withdraw()
+        self.addCleanup(self.r.destroy)
+        self.d = app.App(self.r)
+        self.r.update()
+
+    def texts(self, w):
+        out = []
+        for c in w.winfo_children():
+            try:
+                out.append(str(c.cget("text")))
+            except tk.TclError:
+                pass
+            out += self.texts(c)
+        return out
+
+    def fill(self, **over):
+        d = self.d
+        d.v_url.set(self.URL)
+        d.v_day.set(str(dt.datetime.now(nf.KST).date() + dt.timedelta(days=7)))
+        d.cb_tm.set("19:20 (0/1)")
+        for k, v in over.items():
+            getattr(d, k).set(v)
+
+    def test_defaults_and_names(self):
+        d = self.d
+        self.assertEqual(self.r.title(), "네이버 예약 도우미")
+        self.assertEqual((d.v_first.get(), d.v_side.get(), d.v_every.get(), d.cb_fb.get(), d.v_dry.get()),
+                         ("0.4", "전", "0.15", "안 함", False))
+        self.assertRegex(d.v_open.get(), r"^\d{4}-\d\d-\d\d 00:00:00$")   # 기본 오픈 시각 = 다음 자정
+        seen = self.texts(self.r)
+        for name in ("이용방법", "첫 요청 시점", "전", "후", "다시 보내는 간격", "마감 시 대체 회차", "문항 답",
+                     "연습 모드 (실제 예약 요청은 보내지 않음)", "크롬 열기 · 로그인 확인", "시작", "중단"):
+            self.assertIn(name, seen)
+        self.assertEqual([t for t in seen if "발사" in t or "드라이런" in t or "(ms)" in t or "음수" in t], [])
+        self.chrome.assert_not_called()   # 만들 때 크롬·네트워크를 건드리지 않는다
+
+    def test_confirm_says_it_in_words(self):
+        d = self.d
+        d.on_start()   # 상품 주소가 비어 있음
+        self.assertIn("상품 주소", self.warn.call_args.args[1])
+        self.fill(v_first="0.25")
+        with mock.patch.object(app.messagebox, "askyesno", return_value=False) as ask:
+            d.on_start()   # 확인 창에서 [아니오]
+            self.assertIn("첫 요청: 오픈 0.25초 전, 이후 0.15초마다 다시 보냄", ask.call_args.args[1])
+            self.assertIn("마감 시 대체 회차: 안 함", ask.call_args.args[1])
+            self.assertIn("실제 예약이 만들어집니다", ask.call_args.args[1])
+            self.fill(v_first="0.05", v_side="후")
+            d.cb_fb.set(app.FALLBACK[1])
+            d.on_start()
+            self.assertIn("첫 요청: 오픈 0.05초 후,", ask.call_args.args[1])
+            self.assertIn("마감 시 대체 회차: 가까운 시각 순으로 아무 회차", ask.call_args.args[1])
+        self.fill(v_first="-0.4")   # 음수는 받지 않는다: 전·후는 옆에서 고른다
+        d.on_start()
+        self.assertIn("전인지 후인지는 옆에서 고르세요", self.warn.call_args.args[1])
+        self.run_.assert_not_called(); self.save.assert_not_called(); self.chrome.assert_not_called()
+        self.assertFalse(d.running)
+
+    def test_start_passes_ms_and_saves_as_typed(self):
+        """[시작]: 초로 적은 값이 ms 로 넘어가고, 화면에 적은 그대로 저장된다. 연습 모드는 확인 창 없이 시작한다."""
+        d = self.d
+        self.fill(v_first="0.05", v_side="후", v_every="0.2", v_dry=True)
+        self.run_.return_value = (True, "연습 끝")
+        with mock.patch.object(app.messagebox, "askyesno") as ask, mock.patch.object(app.messagebox, "showinfo") as info:
+            d.on_start()
+            self.assertTrue(d.running)
+            end = time.time() + 5
+            while d.busy and time.time() < end:
+                self.r.update()
+                time.sleep(0.02)
+        ask.assert_not_called()
+        a = self.run_.call_args.args[0]
+        self.assertEqual((a.biz, a.item, a.time, a.send_ms, a.gap_ms, a.dry), ("1", "2", "19:20", 50, 200, True))
+        saved = self.save.call_args.args[0]
+        self.assertEqual((saved["first"], saved["side"], saved["every"]), ("0.05", "후", "0.2"))
+        self.assertNotIn("open", saved)
+        self.assertEqual(info.call_args.args[1], "연습 끝")
+        self.assertFalse(d.running)
+
+    def test_profile_restored(self):
+        with mock.patch.object(app, "load_profile", return_value={"url": self.URL, "first": "0.1", "side": "후", "every": "0.2"}):
+            d = app.App(tk.Toplevel(self.r))
+        self.assertEqual((d.v_url.get(), d.v_first.get(), d.v_side.get(), d.v_every.get()), (self.URL, "0.1", "후", "0.2"))
+        with mock.patch.object(app, "load_profile", return_value={"send": "-400", "gap": "150", "side": "뒤"}):
+            d = app.App(tk.Toplevel(self.r))   # 예전(ms) 저장값·모르는 값은 버리고 기본값
+        self.assertEqual((d.v_first.get(), d.v_side.get(), d.v_every.get()), ("0.4", "전", "0.15"))
+
+    def test_help(self):
+        w = self.d.show_help()
+        text = w.txt.get("1.0", "end")
+        for s in ("결제는 프로그램이 하지 않습니다", "첫 요청 시점", "0.4 + 전 = 오픈 0.4초 전에 보냄", "전·후 어느 쪽이든 됩니다",
+                  "약 3초 동안", "다시 보내는 간격", "연습 모드", "닫지 마세요", ".naverbooking.log"):
+            self.assertIn(s, text)
+        self.assertNotRegex(text, "발사|드라이런|음수")
+        self.assertIs(self.d.show_help(), w)   # 두 번 눌러도 창은 하나
+
+    def test_close_no_keeps_window(self):
+        d = self.d
+        d.running, d.cancel = True, mock.Mock()
+        with mock.patch.object(app.messagebox, "askyesno", return_value=False), \
+                mock.patch.object(self.r, "destroy") as destroy:
+            d.on_close()
+            destroy.assert_not_called()
+            d.cancel.set.assert_not_called()
+            app.messagebox.askyesno.return_value = True
+            d.on_close()
+            destroy.assert_called_once()
+            d.cancel.set.assert_called_once()
+
+    def test_claim_instance(self):
+        """프로그램을 여러 번 띄우면 창 번호가 0, 1 … 로 달라지고, 닫힌 번호는 다시 쓴다."""
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        base = s.getsockname()[1]
+        s.close()
+        with mock.patch.object(app, "CLAIM_PORT", base):
+            a, i = app.claim_instance(2)
+            self.addCleanup(a.close)
+            b, j = app.claim_instance(2)
+            self.addCleanup(b.close)
+            self.assertEqual((i, j), (0, 1))
+            self.assertEqual(app.claim_instance(2), (None, 0))   # 다 찼으면 첫 창과 같은 크롬
+            a.close()
+            c, k = app.claim_instance(2)
+            self.addCleanup(c.close)
+            self.assertEqual(k, 0)
 
 
 if __name__ == "__main__":
