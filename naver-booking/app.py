@@ -18,14 +18,24 @@ PROFILE_FILE = pathlib.Path.home() / ".naverbooking_gui.json"   # 마지막 입�
 WAIT_LOG = pathlib.Path.home() / ".naverbooking.log"   # 로그(날짜·밀리초 시각, 이어 쓰기)
 FALLBACK = ["안 함", "가까운 시각 순으로 아무 회차"]
 SIDES = ("전", "후")                  # 첫 요청 시점: 오픈 전 / 오픈 후
+MODES = ("자동", "직접")              # 첫 요청 시점을 오픈 직전에 재서 정할지, 적은 값 그대로 보낼지
 MAX_BEFORE, MAX_AFTER = 1500, 5000    # 첫 요청 시점의 범위(ms). 오픈 2초 전까지는 조회를 하고 있어 그보다 이르게는 못 보낸다
-SAVED = ("url", "day", "time", "open", "first", "side", "every", "fallback", "answers")
-CLAIM_PORT = 19323   # 창 번호 배정용(127.0.0.1). 키이스케이프(19223~)와 겹치지 않게
+MAX_ADJ = 300                         # 자동일 때 기준보다 늦출 수 있는 최대(ms)
+SAVED = ("url", "day", "time", "every", "fallback", "answers", "mode")   # 모든 창이 같이 쓰는 입력값
+SAVED_WIN = ("first", "side", "adj")                                     # 창마다 따로 두는 입력값
+CLAIM_PORT = nf.CLAIM_PORT   # 창 번호 배정용(127.0.0.1)
+# 창 번호별 기본값. 계정 여러 개로 걸 때 창끼리 조금씩 다른 때에 보내고, 같은 순간에 재지 않게 한다 (원본 night.sh 와 같은 값)
+WIN_ADJ = ("0.02", "0.06", "0.04", "0.08", "0.1")       # 자동: 기준보다 늦출 시간(초)
+WIN_FIRST = ("0.24", "0.2", "0.22", "0.18", "0.16")     # 직접 정할 때·자동으로 못 정했을 때: 오픈 몇 초 전
+PROBE_BASE = (40.5, 30.5, 20.5, 10.5)                   # 응답 시간을 재는 때(오픈 몇 초 전)
+WIN_SHIFT = (0, 4, 2, 1, 3)                             # 창 번호별로 재는 때를 이만큼(초) 앞당긴다
 
 
 HELP = """■ 준비물: Google Chrome, 네이버 계정
 • 네이버 예약을 써 본 계정이어야 합니다(예약자 연락처가 네이버에 저장돼 있어야 신청서를 채울 수 있습니다).
 • 네이버페이로 결제하는 상품은 결제할 수 있는 계정으로 로그인하세요. 예약 직후 결제하지 않으면 자리가 풀립니다.
+
+• 계정 하나로는 한 번에 한 자리만 시도할 수 있습니다. 계정을 여러 개 쓰려면 아래 '계정 여러 개로 걸기'를 보세요.
 
 ■ 사용 순서
 1. 네이버 예약의 상품 페이지 주소를 [상품 주소]에 붙여 넣습니다. 주소에 /booking/12/bizes/…/items/… 가 들어 있어야 합니다.
@@ -37,7 +47,17 @@ HELP = """■ 준비물: Google Chrome, 네이버 계정
 5. [첫 요청 시점]을 정하고 [시작] → 확인 창 승인. 몇 시간 전에 미리 걸어 둬도 됩니다.
 6. 성공하면 크롬 창에 결제 화면(또는 예약 내역)이 뜹니다. 결제는 직접 하세요.
 
-■ 첫 요청 시점
+■ 첫 요청 시점 — 자동 (기본)
+• 서버가 요청을 받고 '판매가 시작됐는지' 확인하기까지 걸리는 시간은 날마다, 요청마다 다릅니다. 그래서 오픈 직전에 직접 잽니다.
+• 오픈 45~10초 전에 목표 회차로 예약 요청을 네 번 보냅니다. 아직 오픈 전이라 '판매 시작 전'으로 거절되고, 예약은 되지 않습니다.
+  그 거절이 돌아오는 데 걸린 시간 가운데 가장 빨랐던 값을 기준으로, 서버의 확인이 오픈 직후에 떨어지도록 첫 요청 시점을 정합니다.
+• [기준보다 … 초 늦게]: 그 기준에서 얼마나 여유를 둘지입니다. 0 이면 가장 빨랐던 때와 똑같이 처리될 때 오픈 정각에 걸립니다.
+  작을수록 빠르지만 '판매 시작 전'으로 거절될 가능성이 커지고, 클수록 안전하지만 늦습니다.
+• 잴 수 없을 때(상품이 '판매 전' 상태가 아님, 오픈까지 시간이 모자람, 측정값이 3건 미만)는 아래 [직접]에 적은 시점으로 보냅니다.
+• 상품이 예정보다 일찍 열려 있으면 재려고 보낸 요청이 그대로 예약이 됩니다. 그때는 예약 성공으로 처리하고 결제 화면을 띄웁니다.
+• 오픈 시각을 비워 '지금 바로' 시도할 때는 재지 않습니다.
+
+■ 첫 요청 시점 — 직접
 • 오픈 시각을 기준으로 첫 예약 요청을 '보내는' 때입니다. 숫자는 초이고, 옆에서 [전]·[후]를 고릅니다.
   예: 0.4 + 전 = 오픈 0.4초 전에 보냄 / 0 = 오픈 정각 / 0.05 + 후 = 오픈 0.05초 뒤에 보냄.
   넣을 수 있는 범위는 오픈 1.5초 전 ~ 오픈 5초 후입니다.
@@ -49,6 +69,20 @@ HELP = """■ 준비물: Google Chrome, 네이버 계정
 • 너무 늦으면 다른 사람이 먼저 잡습니다.
 • 끝난 뒤 로그의 '예약 요청 #1' 줄에서 결과와 응답 시간을 보고 다음 값을 조절하세요.
   BizItem is not opened. = 일렀음(더 늦게) / RT47 = 이미 마감(더 일찍)
+
+■ 계정 여러 개로 걸기
+• 프로그램을 계정 수만큼 실행합니다. 두 번째부터는 제목에 (창 2), (창 3)이 붙고, 창마다 다른 전용 크롬이 뜹니다(최대 5개).
+• 창마다 다른 네이버 계정으로 로그인하고, 같은 상품·날짜·회차·오픈 시각을 넣고 각각 [시작]을 누릅니다.
+• 창들은 잰 값을 서로 나눠 쓰고, 창마다 조금씩 다른 때에 첫 요청을 보냅니다(기본값이 창 번호마다 다릅니다).
+• 한 창이 예약을 잡으면 나머지 창은 멈춥니다. 결제는 잡은 창의 크롬에서 합니다.
+• 대체 회차를 켜 두면 창 번호 순서대로 서로 다른 회차를 잡으려고 합니다(창 1 = 가장 가까운 회차, 창 2 = 그다음).
+• 같은 계정으로 두 창에 걸면 시작할 때 막습니다.
+
+■ 시작할 때 계정을 확인합니다
+• 업체가 '한 아이디로 한 번만' 같은 제한을 둔 상품을 이미 예약한 아이디는 시작되지 않습니다. 다른 아이디로 로그인하세요.
+• 네이버페이로 결제하는 상품은 그 계정이 네이버페이에 가입돼 있는지 봅니다(새 탭이 잠깐 열렸다 닫힙니다).
+  가입돼 있지 않으면 시작되지 않습니다 — 예약을 잡아도 결제하지 못해 자리를 잃기 때문입니다.
+  오픈까지 1분이 안 남았거나 '지금 바로' 시도할 때는 이 확인을 건너뜁니다(6초쯤 걸려 첫 요청이 늦어지므로).
 
 ■ 다시 보내는 간격
 • 첫 요청 뒤에는 이 간격(초)으로 예약 요청을 계속 보냅니다(오픈 뒤 30초까지). 기본값 0.15초.
@@ -71,8 +105,7 @@ HELP = """■ 준비물: Google Chrome, 네이버 계정
 • 오픈 직전·직후에 같은 계정으로 직접 예약 버튼을 누르지 마세요. 서버가 약 3초 동안 그 계정의 요청을 받아 주지 않아
   프로그램의 요청이 튕깁니다.
 • 예약 요청을 보내기 시작한 뒤에는 [중단]이 되지 않습니다.
-• 프로그램을 여러 번 실행하면 창이 여러 개 뜨고(최대 5개), 창마다 다른 전용 크롬을 씁니다(로그인도 창마다 따로).
-  같은 네이버 계정으로 두 창에서 동시에 대기를 걸지 마세요. 서로 요청을 막고, 목표가 다르면 예약이 2건 생길 수 있습니다.
+• 오픈 1분 전부터는 그 계정으로 다른 곳에서 예약을 시도하지 마세요. 재고 있는 동안에도 서버가 그 계정의 요청을 잠깐씩 막습니다.
 
 ■ 로그
 • 아래 칸이 진행 기록입니다. 파일로도 남습니다: 홈 폴더의 .naverbooking.log
@@ -156,7 +189,8 @@ def claim_instance(n=5):
     return None, 0   # 다 찼으면 첫 창과 같은 크롬을 쓴다
 
 
-def check_start(url, day, time_, open_at, first, side, every, fallback, answers, dry, now=None):
+def check_start(url, day, time_, open_at, first, side, every, fallback, answers, dry, now=None,
+                mode=MODES[1], adj="0", win=0):
     """입력 검증. 실패하면 ValueError(사용자에게 보일 문구), 성공하면 실행 설정."""
     biz, item = nf.parse_url(url.strip())
     try:
@@ -175,17 +209,35 @@ def check_start(url, day, time_, open_at, first, side, every, fallback, answers,
         raise ValueError("첫 요청 시점은 오픈 %s초 전 ~ 오픈 %s초 후 사이로 적으세요. 단위는 초입니다 (0.4 = 0.4초)."
                          % (nf.secs(MAX_BEFORE), nf.secs(MAX_AFTER)))
     send_ms = -lead if side == SIDES[0] else lead
+    if mode not in MODES:
+        raise ValueError("첫 요청 시점을 자동으로 정할지 직접 정할지 고르세요.")
+    auto, adj_ms = mode == MODES[0], 0
+    if auto:
+        adj_ms = parse_secs(adj, "자동일 때 기준보다 늦출 시간은 0 이상의 숫자(초)로 적으세요. 예: 0.02")
+        if adj_ms > MAX_ADJ:
+            raise ValueError("자동일 때 기준보다 늦출 시간은 0 ~ %s초 사이로 적으세요. 단위는 초입니다 (0.02 = 0.02초)."
+                             % nf.secs(MAX_ADJ))
     gap_ms = parse_secs(every, "다시 보내는 간격은 숫자(초)로 적으세요. 예: 0.15")
     if not 50 <= gap_ms <= 2000:
         raise ValueError("다시 보내는 간격은 0.05 ~ 2초 사이로 적으세요. 단위는 초입니다 (0.15 = 0.15초).")
+    shift = WIN_SHIFT[win % len(WIN_SHIFT)]
     return SimpleNamespace(biz=biz, item=item, day=str(d), time=tm, open_ms=nf.open_ms(open_at), send_ms=send_ms,
                            gap_ms=gap_ms, fallback=parse_fallback(fallback), answers=parse_answers(answers),
-                           dry=bool(dry), port=nf.PORT)
+                           dry=bool(dry), port=nf.PORT, auto=auto, adjust_ms=adj_ms,
+                           probe_at=[x + shift for x in PROBE_BASE] if auto else [], win=win)
+
+
+def first_text(a):
+    """첫 요청 시점을 말로 (확인 창)."""
+    if not a.auto:
+        return nf.send_text(a.send_ms)
+    words = (nf.secs(a.adjust_ms), nf.send_text(a.send_ms))
+    return "자동 — 오픈 직전에 응답 시간을 재서 정함 (기준보다 %s초 늦게. 재지 못하면 %s)" % words
 
 
 class App:
-    def __init__(self, root):
-        self.root = root
+    def __init__(self, root, win=0):
+        self.root, self.win = root, win   # win: 창 번호(0부터). 프로그램을 여러 번 띄우면 창마다 다르다
         root.title(TITLE)
         self.q = queue.Queue()
         self.busy = self.running = self.sending = False
@@ -194,7 +246,8 @@ class App:
 
         top = ttk.Frame(root, padding=8)
         top.pack(fill="both", expand=True)
-        top.columnconfigure(0, weight=1); top.columnconfigure(1, weight=1)
+        top.columnconfigure(0, weight=1)
+        top.columnconfigure(1, weight=1)
         ttk.Button(top, text="이용방법", command=self.show_help).grid(row=0, column=1, sticky="e", pady=(0, 4))
 
         sf = ttk.LabelFrame(top, text="예약 대상", padding=6)
@@ -228,11 +281,26 @@ class App:
 
         ff = ttk.LabelFrame(top, text="요청 설정", padding=6)
         ff.grid(row=1, column=1, sticky="nsew", padx=(4, 0))
-        self.v_first, self.v_side = tk.StringVar(value="0.4"), tk.StringVar(value=SIDES[0])
+        k = win % len(WIN_ADJ)
+        self.v_mode, self.v_adj = tk.StringVar(value=MODES[0]), tk.StringVar(value=WIN_ADJ[k])
+        self.v_first, self.v_side = tk.StringVar(value=WIN_FIRST[k]), tk.StringVar(value=SIDES[0])
         self.v_every, self.v_ans, self.v_dry = tk.StringVar(value="0.15"), tk.StringVar(), tk.BooleanVar(value=False)
         ttk.Label(ff, text="첫 요청 시점").grid(row=0, column=0, sticky="w")
+        f0 = ttk.Frame(ff)
+        f0.grid(row=0, column=1, columnspan=2, sticky="w")
+        r_mode = [ttk.Radiobutton(f0, text=x, value=x, variable=self.v_mode) for x in MODES]
+        for w in r_mode:
+            w.pack(side="left", padx=(0, 8))
+        ttk.Label(ff, text="자동일 때").grid(row=1, column=0, sticky="w")
+        fa = ttk.Frame(ff)
+        fa.grid(row=1, column=1, columnspan=2, sticky="w")
+        ttk.Label(fa, text="기준보다").pack(side="left")
+        e_adj = ttk.Entry(fa, textvariable=self.v_adj, width=6)
+        e_adj.pack(side="left", padx=4)
+        ttk.Label(fa, text="초 늦게").pack(side="left")
+        ttk.Label(ff, text="직접 정할 때").grid(row=2, column=0, sticky="w")
         f1 = ttk.Frame(ff)
-        f1.grid(row=0, column=1, columnspan=2, sticky="w")
+        f1.grid(row=2, column=1, columnspan=2, sticky="w")
         ttk.Label(f1, text="오픈").pack(side="left")
         e_first = ttk.Entry(f1, textvariable=self.v_first, width=6)
         e_first.pack(side="left", padx=4)
@@ -240,34 +308,35 @@ class App:
         r_side = [ttk.Radiobutton(f1, text=x, value=x, variable=self.v_side) for x in SIDES]
         for w in r_side:
             w.pack(side="left", padx=(8, 0))
-        ttk.Label(ff, text="오픈 시각 기준으로 첫 예약 요청을 보내는 때입니다.\n"
-                           "너무 이르면 '아직 오픈 전'으로 거절되고,\n그 뒤 약 3초 동안은 다시 받아 주지 않습니다.",
-                  foreground="gray").grid(row=1, column=0, columnspan=3, sticky="w")
-        ttk.Label(ff, text="다시 보내는 간격").grid(row=2, column=0, sticky="w")
+        ttk.Label(ff, text="자동: 오픈 직전에 서버 응답 시간을 재서 첫 요청을 보내는 때를 정합니다.\n"
+                           "잴 수 없으면 '직접 정할 때'의 값으로 보냅니다.\n"
+                           "너무 이르면 '아직 오픈 전'으로 거절되고, 그 뒤 약 3초 동안은 다시 받아 주지 않습니다.",
+                  foreground="gray").grid(row=3, column=0, columnspan=3, sticky="w")
+        ttk.Label(ff, text="다시 보내는 간격").grid(row=4, column=0, sticky="w")
         f2 = ttk.Frame(ff)
-        f2.grid(row=2, column=1, columnspan=2, sticky="w")
+        f2.grid(row=4, column=1, columnspan=2, sticky="w")
         e_every = ttk.Entry(f2, textvariable=self.v_every, width=6)
         e_every.pack(side="left", padx=(0, 4))
         ttk.Label(f2, text="초마다 (오픈 뒤 %d초까지)" % (nf.STREAM_FOR // 1000)).pack(side="left")
-        ttk.Label(ff, text="마감 시 대체 회차").grid(row=3, column=0, sticky="w")
+        ttk.Label(ff, text="마감 시 대체 회차").grid(row=5, column=0, sticky="w")
         self.cb_fb = ttk.Combobox(ff, width=26, values=FALLBACK)   # '20:55,17:45' 직접 입력 가능
         self.cb_fb.set(FALLBACK[0])
-        self.cb_fb.grid(row=3, column=1, columnspan=2, sticky="ew")
-        ttk.Label(ff, text="문항 답").grid(row=4, column=0, sticky="w")
+        self.cb_fb.grid(row=5, column=1, columnspan=2, sticky="ew")
+        ttk.Label(ff, text="문항 답").grid(row=6, column=0, sticky="w")
         e_ans = ttk.Entry(ff, textvariable=self.v_ans)
-        e_ans.grid(row=4, column=1, columnspan=2, sticky="ew")
+        e_ans.grid(row=6, column=1, columnspan=2, sticky="ew")
         ttk.Label(ff, text="신청서에 고르는 문항이 있을 때만. 예: 참여인원=2인", foreground="gray").grid(
-            row=5, column=1, columnspan=2, sticky="w")
+            row=7, column=1, columnspan=2, sticky="w")
         c_dry = ttk.Checkbutton(ff, text="연습 모드 (실제 예약 요청은 보내지 않음)", variable=self.v_dry)
-        c_dry.grid(row=6, column=0, columnspan=3, sticky="w")
+        c_dry.grid(row=8, column=0, columnspan=3, sticky="w")
         self.btn = ttk.Button(ff, text="시작", command=self.on_start)
-        self.btn.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.btn.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         # busy 중에도 직접 켜야 해서 form_widgets에 넣지 않는다
         self.btn_cancel = ttk.Button(ff, text="중단", command=self.on_cancel, state="disabled")
-        self.btn_cancel.grid(row=7, column=2, sticky="ew", pady=(6, 0))
+        self.btn_cancel.grid(row=9, column=2, sticky="ew", pady=(6, 0))
         ff.columnconfigure(1, weight=1)
-        self.form_widgets = [e_url, e_day, self.btn_look, self.cb_tm, e_open, self.btn_login, e_first, *r_side, e_every,
-                             self.cb_fb, e_ans, c_dry, self.btn]
+        self.form_widgets = [e_url, e_day, self.btn_look, self.cb_tm, e_open, self.btn_login, *r_mode, e_adj, e_first,
+                             *r_side, e_every, self.cb_fb, e_ans, c_dry, self.btn]
 
         self.status = ttk.Label(top, text="")
         self.status.grid(row=2, column=0, columnspan=2, sticky="w")
@@ -276,12 +345,18 @@ class App:
         top.rowconfigure(3, weight=1)
 
         p = load_profile() or {}
-        for k, var in (("url", self.v_url), ("day", self.v_day), ("first", self.v_first), ("every", self.v_every),
-                       ("answers", self.v_ans)):
+        for k, var in (("url", self.v_url), ("day", self.v_day), ("every", self.v_every), ("answers", self.v_ans)):
             if p.get(k):
                 var.set(p[k])
-        if p.get("side") in SIDES:
-            self.v_side.set(p["side"])
+        if p.get("mode") in MODES:
+            self.v_mode.set(p["mode"])
+        mine = (p.get("wins") or {}).get(str(win)) if isinstance(p.get("wins"), dict) else None
+        mine = mine if isinstance(mine, dict) else {}   # 창마다 따로 둔 값. 예전 판이 저장한 값(창 구분 없음)은 쓰지 않는다
+        for k, var in (("first", self.v_first), ("adj", self.v_adj)):
+            if mine.get(k):
+                var.set(mine[k])
+        if mine.get("side") in SIDES:
+            self.v_side.set(mine["side"])
         if p.get("time"):
             self.cb_tm.set(p["time"])
         if p.get("fallback"):
@@ -312,8 +387,9 @@ class App:
     def _write(self, items):
         try:   # 파일 기록 실패로 앱이 죽지 않게 한다
             with open(WAIT_LOG, "a", encoding="utf-8") as f:
-                for m, t in items:
-                    f.write("%s.%03d %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), int(t * 1000) % 1000, m))
+                for m, t in items:   # 창들이 한 파일에 이어 쓰므로 어느 창의 기록인지 적는다
+                    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+                    f.write("%s.%03d [창 %d] %s\n" % (when, int(t * 1000) % 1000, self.win + 1, m))
         except Exception:
             pass
 
@@ -456,7 +532,15 @@ class App:
     def values(self):
         return {"url": self.v_url.get(), "day": self.v_day.get(), "time": self.cb_tm.get(), "open": self.v_open.get(),
                 "first": self.v_first.get(), "side": self.v_side.get(), "every": self.v_every.get(),
-                "fallback": self.cb_fb.get(), "answers": self.v_ans.get()}
+                "fallback": self.cb_fb.get(), "answers": self.v_ans.get(), "mode": self.v_mode.get(),
+                "adj": self.v_adj.get()}
+
+    def to_save(self, v):
+        """저장할 내용: 모든 창이 같이 쓰는 값 + 창마다 따로 두는 값(다른 창이 저장해 둔 것은 그대로 둔다)."""
+        old = load_profile() or {}
+        wins = dict(old["wins"]) if isinstance(old.get("wins"), dict) else {}
+        wins[str(self.win)] = {k: v[k] for k in SAVED_WIN}
+        return {**{k: v[k] for k in SAVED}, "wins": wins}
 
     def on_start(self):
         if self.busy:
@@ -464,7 +548,7 @@ class App:
         v = self.values()
         try:
             a = check_start(v["url"], v["day"], v["time"], v["open"], v["first"], v["side"], v["every"], v["fallback"],
-                            v["answers"], self.v_dry.get())
+                            v["answers"], self.v_dry.get(), mode=v["mode"], adj=v["adj"], win=self.win)
         except ValueError as e:
             messagebox.showwarning("확인", str(e))
             return
@@ -473,12 +557,12 @@ class App:
         if not a.dry and not messagebox.askyesno(
                 "시작 확인",
                 f"상품: 업체 {a.biz} / 상품 {a.item}\n날짜·회차: {a.day} {a.time}\n오픈 시각: {when}\n"
-                f"첫 요청: {nf.send_text(a.send_ms)}, 이후 {nf.secs(a.gap_ms)}초마다 다시 보냄\n"
+                f"첫 요청: {first_text(a)}, 이후 {nf.secs(a.gap_ms)}초마다 다시 보냄\n"
                 f"마감 시 대체 회차: {nf.fallback_text(a.fallback)}\n\n"
                 "실제 예약이 만들어집니다. 결제는 크롬 창에서 직접 해야 합니다.\n시작할까요?"):
             return
         try:
-            save_profile({k: v[k] for k in SAVED if k != "open"})
+            save_profile(self.to_save(v))
         except OSError:
             self.log("입력값 저장 실패")
         self.cancel = threading.Event()
@@ -532,8 +616,10 @@ if __name__ == "__main__":
     _inst, n = claim_instance()   # 소켓을 끝까지 쥐고 있어야 창 번호가 유지된다
     if n:   # 창마다 다른 전용 크롬(포트·사용자 폴더)을 써서 같은 탭을 두고 다투지 않게 한다
         nf.PORT, nf.PROFILE = nf.PORT + n, nf.PROFILE + str(n + 1)
+    if _inst:
+        nf.clear_run(n)   # 이 번호를 쓰던 프로그램이 남긴 실행 정보
     r = tk.Tk()
-    App(r)
+    App(r, n)
     if n:
         r.title("%s (창 %d)" % (TITLE, n + 1))
     r.mainloop()

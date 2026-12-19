@@ -47,4 +47,5 @@
 - 빌드·릴리스: [keyescape/DEVELOP.md](keyescape/DEVELOP.md)
 - 플레이33·지구별 오픈 시각 예약(Mac 명령줄, 앱과 별개): [api-booker/README.md](api-booker/README.md)
 - 네이버 예약 도우미(단독 프로그램)의 구조와 설계 배경: [docs/architecture/naver-booking-app.md](docs/architecture/naver-booking-app.md)
+- 네이버 예약 도우미의 첫 요청 시점 자동 조정과 여러 계정: [docs/architecture/naver-booking-auto-timing.md](docs/architecture/naver-booking-auto-timing.md)
 - 네이버 예약 오픈 시각 예약의 Mac 명령줄판(도우미의 원본, 예약 API 실측 기록): [naver-booking-requester/README.md](naver-booking-requester/README.md)

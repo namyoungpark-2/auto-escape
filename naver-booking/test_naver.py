@@ -5,6 +5,7 @@ import math
 import os
 import pathlib
 import socket
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -18,7 +19,19 @@ from naver_queries import QUERIES
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURE = json.loads((HERE / "fixture_build_input.json").read_text(encoding="utf-8"))
+REAL_NPAY = nf.npay_state   # 시험에서는 가짜로 바꿔 끼우므로 원래 함수를 따로 잡아 둔다
 WIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, obj=None):
+    with open(path, "w", encoding="utf-8") as f:
+        if obj is not None:
+            json.dump(obj, f)
 
 
 def slot(t, booked=0, stock=1):
@@ -33,6 +46,16 @@ class Base(unittest.TestCase):
         mock.patch.object(nf, "log", self.logs.append).start()
         mock.patch.object(nf, "keep_awake").start()
         mock.patch.object(nf, "NOW_DELAY", 900).start()   # '지금 바로' 시도의 준비 시간을 줄여 시험을 빠르게
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.share = tmp.name
+        mock.patch.object(nf, "SHARE", tmp.name).start()   # 창끼리 나누는 파일을 홈 폴더가 아니라 임시 폴더에
+        self.npay = mock.patch.object(nf, "npay_state", return_value="가입됨").start()   # 실제 네이버페이 탭을 열지 않는다
+        mock.patch.object(nf, "_NPAY_OK", set()).start()   # 앞의 시험이 확인해 둔 계정을 이어 쓰지 않는다
+        s = socket.socket()   # 창 번호 확인이 실제로 떠 있는 프로그램과 섞이지 않게 빈 포트 대역을 쓴다
+        s.bind(("127.0.0.1", 0))
+        mock.patch.object(nf, "CLAIM_PORT", s.getsockname()[1]).start()
+        s.close()
         self.addCleanup(mock.patch.stopall)
 
 
@@ -48,7 +71,8 @@ class QueriesTest(Base):
 
     def test_expression(self):
         e = nf.gql_expr("account", {}, nf.default_headers(WIN_UA))
-        self.assertTrue(e.startswith("fetch('/graphql?opName=account',{method:'POST',credentials:'include',headers:{"))
+        self.assertTrue(e.startswith("(t=>fetch('/graphql?opName=account',{method:'POST',credentials:'include',headers:{"))
+        self.assertTrue(e.endswith("ms:performance.now()-t})))(performance.now())"))   # 탭 안에서 잰 응답 시간을 같이 받는다
         self.assertIn('"x-booking-client-os": "windows"', e)
         self.assertIn("query account", json.loads(e[e.index("body:") + 5:e.index("}).then")]))   # 본문은 JS 문자열 한 덩어리
         self.assertEqual(nf.client_os("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"), "macos")
@@ -134,6 +158,82 @@ class ParseTest(Base):
 
     def test_next_midnight(self):
         self.assertEqual(app.next_midnight(dt.datetime(2026, 12, 31, 23, 59, tzinfo=nf.KST)), "2027-01-01 00:00:00")
+
+
+class CalibTest(Base):
+    """첫 요청 시점 계산. 원본 calib.mjs 의 시험과 같은 표본·같은 답."""
+
+    @staticmethod
+    def S(win, vals, code="BizItem is not opened."):
+        return [{"win": win, "ms": v, "code": code} for v in vals]
+
+    def test_same_answers_as_original(self):
+        S = self.S
+        both = S("창 1", [301, 328, 340, 353]) + S("창 2", [319, 357, 350, 340])
+        apart = S("창 1", [300, 320, 330, 340]) + S("창 2", [440, 470, 450, 480])
+        real = S("창 1", [314, 360, 302, 323]) + S("창 2", [362, 322, 298, 431])   # 2026-12-20 00:00 실측
+        for name, samples, me, one_way, adjust, basis, want in (
+                ("두 창이 비슷하면 합쳐서 쓴다", both, "창 1", 35, -20, "median", -325),
+                ("같은 표본, 창 2는 20ms 늦게", both, "창 2", 35, 20, "median", -285),
+                ("창 2가 뚜렷이 느리면 창 2 것만", apart, "창 2", 35, 20, "median", -405),
+                ("그때 창 1도 자기 것만", apart, "창 1", 35, -20, "median", -310),
+                ("한 창만 걸었을 때", S("창 1", [292, 335, 371]), "창 1", 35, -20, "median", -320),
+                ("표본 2건이면 조정 안 함", S("창 1", [300, 320]), "창 1", 35, -20, "median", None),
+                ("표본 없음", [], "창 1", 35, -20, "median", None),
+                ("너무 느리면 오픈 0.5초 전으로 제한", S("창 1", [700, 720, 740]), "창 1", 35, -20, "median", -500),
+                ("너무 빠르면 오픈 0.15초 전으로 제한", S("창 1", [120, 130, 140]), "창 1", 35, 20, "median", -150),
+                ("거절 종류가 섞이면 많은 쪽만", S("창 1", [300, 320, 340, 330]) + S("창 1", [600], "RT37"), "창 1", 35, 0,
+                 "median", -290),
+                ("내 표본 2건이 다른 창과 뚜렷이 다르면 조정 안 함", S("창 1", [300, 320]) + S("창 2", [440, 470, 450, 480]),
+                 "창 1", 35, -20, "median", None),
+                ("내 표본 2건이 다른 창과 비슷하면 합쳐서", S("창 1", [330, 350]) + S("창 2", [320, 340, 345, 360]), "창 1", 35,
+                 -20, "median", -328),
+                ("가장 빠른 값 기준: 실측 표본, 창 1 +20", real, "창 1", 40, 20, "min", -238),
+                ("가장 빠른 값 기준: 실측 표본, 창 2 +60", real, "창 2", 40, 60, "min", -198),
+                ("가장 빠른 값 기준: 두 창이 뚜렷이 다르면 이 창의 가장 빠른 값", apart, "창 2", 35, 60, "min", -345),
+                ("가장 빠른 값 기준: 유난히 빠른 표본이 있으면 제한", S("창 1", [150, 320, 330, 340]), "창 1", 35, 60, "min", -150),
+                ("가장 빠른 값 기준: 표본 2건이면 조정 안 함", S("창 1", [300, 320]), "창 1", 35, 20, "min", None)):
+            off, lines = nf.calibrate(samples, me, one_way, adjust, basis)
+            self.assertEqual(off, want, "%s\n%s" % (name, "\n".join(lines)))
+
+    def test_same_send_time_as_original_on_real_numbers(self):
+        """2026-12-20 00:00 실측값을 넣으면 원본(맥 스크립트)이 그날 계산했을 시점과 같아야 한다.
+        원본은 편도를 40ms 로 쟀고, 이 프로그램은 같은 PC 에서 8ms 로 잰다 → 서버 쪽 32ms 를 더해 같은 값이 된다."""
+        r = nf.Run(SimpleNamespace(item="1", day="2026-12-26", time="14:25", dry=False))
+        r.ck.one_way = 8
+        self.assertEqual(r.back(), 40)
+        real = self.S("창 1", [314, 360, 302, 323]) + self.S("창 2", [362, 322, 298, 431])
+        self.assertEqual([nf.calibrate(real, "창 %d" % (i + 1), r.back(), adj)[0] for i, adj in enumerate((20, 60))], [-238, -198])
+
+    def test_default_is_fastest_and_words(self):
+        real = self.S("창 1", [314, 360, 302, 323]) + self.S("창 2", [362, 322, 298, 431])
+        off, lines = nf.calibrate(real, "창 1", 40, 20)
+        self.assertEqual(off, -238)
+        self.assertEqual(lines, [
+            "응답 시간 측정값(ms): 이 창 314, 360, 302, 323 (가운데 319ms) / 다른 창 362, 322, 298, 431 (가운데 342ms)",
+            "측정 결과: 모든 창의 측정값 8건 중 가장 빠른 응답 298ms − 돌아오는 시간 40ms → 기준 오픈 0.258초 전",
+            "자동 조정: 기준에서 0.02초 늦게 → 첫 요청을 오픈 0.238초 전 에 보냅니다"])
+        off, lines = nf.calibrate(self.S("창 1", [150, 320, 330]), "창 1", 35, 60)
+        self.assertIn("(오픈 0.055초 전 는 허용 범위 오픈 0.5초 전 ~ 오픈 0.15초 전 밖이라 제한)", lines[-1])
+        self.assertEqual(nf.median([340, 345]), 343)   # 원본(JS)처럼 .5 는 올린다
+
+
+class NpayTest(Base):
+    def test_reads_final_address_only(self):
+        """네이버페이 홈을 새 탭으로 열어 마지막 주소만 보고 닫는다."""
+        tab = mock.Mock()
+        mock.patch.object(nf, "_http", return_value={"id": "N", "webSocketDebuggerUrl": "ws://x"}).start()
+        mock.patch.object(nf, "Tab", return_value=tab).start()
+        for url, want in (("https://pay.naver.com/pc/history", "가입됨"), ("https://new-m.pay.naver.com/member/join", "미가입"),
+                          ("https://pay.naver.com/agreement/agree", "미가입"), ("https://nid.naver.com/nidlogin.login", "로그아웃"),
+                          ("https://www.naver.com/", "확인불가"), (None, "확인불가")):
+            tab.evaluate.return_value = url
+            self.assertEqual(REAL_NPAY(9345, wait=0), want, url)
+        self.assertEqual(nf._http.call_args.args, (9345, "/json/new?https://pay.naver.com/", "PUT"))
+        self.assertEqual(tab.send.call_args.args[0], "Page.close")
+        self.assertEqual(tab.send.call_count, 6)
+        mock.patch.object(nf, "_http", side_effect=OSError("꺼짐")).start()
+        self.assertEqual(REAL_NPAY(9345, wait=0), "확인불가")
 
 
 class ClockTest(Base):
@@ -265,12 +365,19 @@ class Server:
 class StreamTest(Base):
     SLOTS = [slot("16:10"), slot("17:45"), slot("19:20"), slot("20:55"), slot("22:30")]
 
-    def stream(self, send_ms, fallback="", taken=(), gap=50, **server):
+    def stream(self, send_ms, fallback="", taken=(), gap=50, skip=0, flag_after=None, run=None, **server):
+        run = run or {}
         a = SimpleNamespace(biz="1", item="2", day="2026-12-24", time="19:20", open_ms=None, send_ms=send_ms, gap_ms=gap,
                             fallback=fallback, answers={}, dry=False, port=0)
+        a.__dict__.update(run)
         r = nf.Run(a, clock=nf.Clock())
+        if os.path.exists(r.flag_file):   # 앞의 시험 실행이 남긴 '잡았음' 표시 (실제 흐름에서는 시작할 때 지운다)
+            os.remove(r.flag_file)
+        r.skip = skip
         r.open_at = r.ck.srv() + 500
         srv = Server(r.ck, r.open_at, self.SLOTS, taken, **server)
+        if flag_after is not None:   # 다른 창이 그때쯤 잡았다고 친다
+            threading.Timer(flag_after, lambda: write(r.flag_file)).start()
         r.send_hourly, r.send_submit = srv.hourly, srv.submit
         r.build = lambda s: {"slotId": s["slotId"]}
         r.input, r.sending = r.build(self.SLOTS[2]), True
@@ -327,6 +434,26 @@ class StreamTest(Base):
         r, srv, won, took = self.stream(30, fallback="22:30,16:10", taken=("S1920",))
         self.assertEqual(won["t"], "22:30")
 
+    def test_skip_takes_later_candidate(self):
+        """앞 번호 창이 같은 상품을 걸어 뒀으면 대체 회차를 그 수만큼 뒤의 것으로 고른다(창끼리 같은 회차를 두고 다투지 않게)."""
+        r, srv, won, took = self.stream(30, fallback="any", taken=("S1920",), skip=1)
+        self.assertEqual(won["t"], "17:45")   # 가까운 순: 20:55, 17:45, 22:30, 16:10 → 두 번째
+        r, srv, won, took = self.stream(30, fallback="any", taken=("S1920", "S2055", "S1745", "S2230"), skip=3)
+        self.assertEqual(won["t"], "16:10")   # 남은 것이 하나뿐이면 그것
+
+    def test_stops_when_another_window_won(self):
+        """다른 창이 먼저 잡았다는 표시가 생기면 멈춘다. 내가 잡으면 표시를 남긴다."""
+        r, srv, won, took = self.stream(-200, flag_after=1.0)   # 이른 첫 요청으로 3초 잠긴 사이 다른 창이 잡음
+        self.assertIsNone(won)
+        self.assertTrue(r.taken)
+        self.assertEqual(r.why, "다른 창이 먼저 예약을 잡았습니다")
+        self.assertEqual([c for _, _, c in srv.judged], ["BizItem is not opened."])
+        self.assertLess(took, 2000)
+        r, srv, won, took = self.stream(30)
+        self.assertEqual(json.loads(read(r.flag_file)),
+                         {"win": "창 1", "time": "19:20", "bookingId": "B-S1920", "open": None})
+        self.assertFalse(r.flag_taken())   # 내가 남긴 표시는 '다른 창이 잡았다'로 세지 않는다
+
     def test_no_fallback_stops(self):
         r, srv, won, took = self.stream(30, taken=("S1920",))
         self.assertIsNone(won)
@@ -343,7 +470,10 @@ class StreamTest(Base):
 class RunTest(Base):
     """준비 → 대기 → 조회 → 예약 요청 → 결과까지 전체 흐름 (가짜 탭)."""
 
-    def run_flow(self, dry, acc=None, hs=None, eval_async=None, accs=None, **over):
+    def run_flow(self, dry, **kw):
+        return self.make(dry, **kw).run()
+
+    def make(self, dry, acc=None, hs=None, eval_async=None, accs=None, setting=None, item_extra=None, **over):
         c = FIXTURE[0]
         self.tab = mock.Mock()
         self.tab.headers = nf.default_headers(c["ua"])
@@ -351,7 +481,10 @@ class RunTest(Base):
         self.tab.evaluate.return_value = "booking.naver.com"
         self.chrome = mock.patch.object(nf, "ensure_chrome", return_value=False).start()   # 실제 크롬을 띄우지 않는다
         mock.patch.object(nf, "main_tab", return_value=self.tab).start()
-        st = {"business": c["business"], "bizItem": c["bizItem"], "ua": c["ua"]}
+        item = {**c["bizItem"], **(item_extra or {})}
+        if setting is not None:
+            item["bookableSettingJson"] = setting
+        st = {"business": c["business"], "bizItem": item, "ua": c["ua"]}
         mock.patch.object(nf, "load_state", return_value=st).start()
         self.account = mock.patch.object(nf, "account", return_value=c["account"] if acc is None else acc).start()
         if accs:   # 부를 때마다 차례로, 다 쓰면 마지막 것
@@ -367,7 +500,312 @@ class RunTest(Base):
         r.send_hourly = lambda cb: threading.Timer(0.02, lambda: cb(
             {"status": 200, "text": "", "json": {"data": {"schedule": {"bizItemSchedule": {"hourly": hs}}}}})).start()
         self.r = r
-        return r.run()
+        return r
+
+    # ---- 첫 요청 시점 자동 조정
+    def auto_env(self):
+        """시험을 빠르게: 오픈 8.5초 전에 시작해 5.2~2.8초 전에 잰다. 가짜 응답은 늘 330ms, 가짜 잠금은 0.3초."""
+        for k, v in (("PREP", 6500), ("PREP_AUTO", 6500), ("CHECK_EVERY", 10 ** 9), ("REFRESH_MIN", 800), ("LEAD", 3500),
+                     ("PROBE_MIN", 1), ("DRY_LOCK", 300), ("DRY_JIT", 0)):
+            mock.patch.object(nf, k, v).start()
+        return dict(open_ms=round(nf.now_ms() + 8500), auto=True, adjust_ms=20, probe_at=[5.2, 4.4, 3.6, 2.8], win=0)
+
+    def test_auto_measures_then_first_request_passes(self):
+        """오픈 전에 응답 시간을 네 번 재고(가짜 서버: 330ms), 가장 빨랐던 값 기준에서 0.02초 늦게 보낸다 → 첫 요청이 통과한다."""
+        ok, msg = self.run_flow(dry=True, **self.auto_env())
+        text = "\n".join(self.logs)
+        self.assertTrue(ok)
+        self.assertIn("첫 요청 자동(오픈 5.2·4.4·3.6·2.8초 전에 응답 시간을 재서 정함, 기준에서 0.02초 늦게. 재지 못하면 오픈 0.4초 전)", text)
+        self.assertEqual(text.count("330ms — 판매 시작 전 거절(BizItem is not opened.)"), 4)
+        self.assertIn("응답 시간 측정값(ms): 이 창 330, 330, 330, 330 (가운데 330ms) / 다른 창 없음", text)
+        # 돌아오는 시간 = 편도 30ms(시험 기본값) + 서버 쪽 32ms
+        self.assertIn("이 창의 측정값 4건 중 가장 빠른 응답 330ms − 돌아오는 시간 62ms → 기준 오픈 0.268초 전", text)
+        self.assertIn("자동 조정: 기준에서 0.02초 늦게 → 첫 요청을 오픈 0.248초 전 에 보냅니다", text)
+        self.assertIn("첫 요청 예정: 오픈 0.248초 전", text)
+        self.assertRegex(text, r"✔ .* 예약 성공 \(예약 요청 #1,")
+        self.assertNotIn("예약 요청 #1 거절", text)
+        rows = [json.loads(x) for x in read(self.r.probe_file).splitlines()]
+        self.assertEqual([(q["win"], q["ms"], q["code"]) for q in rows], [("창 1", 330, "BizItem is not opened.")] * 4)
+
+    def test_two_windows_share_measurements(self):
+        """창 두 개(계정 두 개): 잰 값을 합쳐 쓰고, 창마다 다른 때에 첫 요청을 보낸다."""
+        env = self.auto_env()
+        r1 = self.make(dry=True, **env)
+        r2 = self.make(dry=True, **{**env, "adjust_ms": 60, "probe_at": [5.4, 4.6, 3.8, 3.0], "win": 1})
+        out = {}
+        ts = [threading.Thread(target=lambda r=r, k=k: out.__setitem__(k, r.run())) for k, r in ((1, r1), (2, r2))]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        text = "\n".join(self.logs)
+        self.assertEqual((out[1][0], out[2][0]), (True, True))
+        self.assertEqual(text.count("이 창 330, 330, 330, 330 (가운데 330ms) / 다른 창 330, 330, 330, 330 (가운데 330ms)"), 2)
+        self.assertEqual(text.count("모든 창의 측정값 8건 중 가장 빠른 응답 330ms"), 2)
+        self.assertIn("첫 요청을 오픈 0.248초 전 에 보냅니다", text)   # 창 1: 기준에서 0.02초 늦게
+        self.assertIn("첫 요청을 오픈 0.208초 전 에 보냅니다", text)   # 창 2: 기준에서 0.06초 늦게
+        self.assertIn("창 1 계정:", text)
+        self.assertIn("창 2 계정:", text)
+
+    def test_too_few_measurements_uses_typed_time(self):
+        """측정값이 3건 미만이면 자동으로 정하지 않고 적어 둔 시점으로 보낸다."""
+        ok, msg = self.run_flow(dry=True, **{**self.auto_env(), "probe_at": [2.6, 0.5]})   # 0.5초 전은 너무 늦어 빼 버린다
+        text = "\n".join(self.logs)
+        self.assertEqual(text.count("판매 시작 전 거절"), 1)
+        self.assertIn("측정값이 1건뿐이라 첫 요청 시점을 자동으로 정하지 못했습니다.", text)
+        self.assertIn("정해 둔 시점(오픈 0.4초 전)에 보냅니다.", text)
+        self.assertIn("첫 요청 예정: 오픈 0.4초 전", text)
+
+    def test_does_not_measure_when_item_is_on_sale(self):
+        """상품이 '판매 전' 상태가 아니면 재지 않는다(재려고 보낸 요청이 실제 예약이 되므로). 지금 바로 시도할 때도 재지 않는다."""
+        j = {"data": {"submitBooking": {"bookingId": "777"}}}
+        sent = []
+
+        def fake_eval(expr, cb):
+            sent.append(expr)
+            threading.Timer(0.02, lambda: cb({"status": 200, "text": json.dumps(j)}, None)).start()
+        with mock.patch.object(nf, "_tab", mock.Mock(id="PAY")):
+            ok, msg = self.run_flow(dry=False, eval_async=fake_eval, setting={"isOpened": True}, **self.auto_env())
+        nf._front = None
+        text = "\n".join(self.logs)
+        self.assertTrue(ok)
+        self.assertIn("응답 시간을 재지 않습니다: 상품이 '판매 전' 상태가 아닙니다", text)
+        self.assertIn("첫 요청 예정: 오픈 0.4초 전", text)
+        self.assertEqual(len(sent), 1)   # 예약 요청은 첫 요청 하나뿐
+        self.logs.clear()
+        del sent[:]
+        with mock.patch.object(nf, "_tab", mock.Mock(id="PAY")):   # 판매 전인지 알 수 없을 때(표시가 없음)도 재지 않는다
+            ok, msg = self.run_flow(dry=False, eval_async=fake_eval, setting={"isUseOpen": True}, **self.auto_env())
+        nf._front = None
+        self.assertIn("응답 시간을 재지 않습니다", "\n".join(self.logs))
+        self.assertEqual(len(sent), 1)
+        self.logs.clear()
+        self.assertTrue(self.run_flow(dry=True, **{**self.auto_env(), "open_ms": None})[0])
+        text = "\n".join(self.logs)
+        self.assertIn("(지금 바로 시도라 자동 조정 없음)", text)
+        self.assertNotIn("응답 시간 재기", text)
+
+    def test_measuring_request_that_passes_is_a_booking(self):
+        """상품이 예정보다 일찍 열려 재려고 보낸 요청이 통과하면 그대로 예약 성공으로 처리한다: 결제 화면을 띄우고, 다른 창이 멈추게 표시를 남긴다."""
+        pay = "https://orders.pay.naver.com/order/bridge/easybooking/y"
+        j = {"data": {"submitBooking": {"bookingId": "555", "provider": "NAVER_PAY", "url": {"pc": pay}}}}
+        sent = []
+
+        def fake_eval(expr, cb):
+            sent.append(expr)
+            threading.Timer(0.05, lambda: cb({"status": 200, "text": json.dumps(j), "ms": 123.4}, None)).start()
+        with mock.patch.object(nf, "_tab", mock.Mock(id="PAY")):
+            ok, msg = self.run_flow(dry=False, eval_async=fake_eval, setting={"isOpened": False}, **self.auto_env())
+        nf._front = None
+        text = "\n".join(self.logs)
+        self.assertTrue(ok)
+        self.assertIn("예약번호 555", msg)
+        self.assertIn("응답 시간을 재려고 보낸 요청이 통과함", text)
+        self.assertIn("응답 123ms", text)   # 탭 안에서 잰 값
+        self.assertEqual(len(sent), 1)       # 그 뒤로는 아무것도 보내지 않는다
+        self.assertEqual(self.events, [])
+        flag = json.loads(read(self.r.flag_file))
+        self.assertEqual((flag["win"], flag["time"], flag["bookingId"], flag["open"]), ("창 1", "19:20", "555", self.r.a.open_ms))
+        self.assertEqual([c.args for c in self.tab.send.call_args_list],
+                         [("Page.navigate", {"url": pay}), ("Page.bringToFront",)])
+
+    def probe_server(self, reply):
+        """실제 모드에서 크롬으로 나가는 예약 요청을 받아 주는 가짜. reply(몇 번째 요청) → (응답까지 초, 예약번호 또는 거절 코드)"""
+        sent = []
+
+        def fake_eval(expr, cb):
+            sent.append(expr)
+            delay, what = reply(len(sent))
+            j = ({"data": {"submitBooking": {"bookingId": what[1:], "url": {"pc": "https://pay/" + what[1:]}}}}
+                 if what.startswith("#") else {"errors": [{"message": what, "extensions": {"code": what}}]})
+            threading.Timer(delay, lambda: cb({"status": 200, "text": json.dumps(j), "ms": delay * 1000}, None)).start()
+        return sent, fake_eval
+
+    def test_late_answer_to_measuring_request_is_still_my_booking(self):
+        """재려고 보낸 요청이 통과했는데 그 응답이 첫 요청 뒤에야 온 경우: '다른 창이 잡았다'가 아니라 내 예약 성공으로 처리하고
+        결제 화면을 띄운다. 더 보내지 않는다."""
+        # 네 번째로 잰 요청(오픈 2.8초 전)이 실제로는 예약이 됐고, 그 응답은 3.2초 뒤(오픈 0.4초 후)에 온다
+        sent, fake_eval = self.probe_server(lambda n: (0.05, "BizItem is not opened.") if n <= 3 else
+                                            (3.2, "#555") if n == 4 else (0.03, "Duplicated"))
+        with mock.patch.object(nf, "_tab", mock.Mock(id="PAY")):
+            ok, msg = self.run_flow(dry=False, eval_async=fake_eval, setting={"isOpened": False}, gap_ms=50, fallback="any",
+                                    **self.auto_env())
+        nf._front = None
+        text = "\n".join(self.logs)
+        self.assertTrue(ok)
+        self.assertIn("예약번호 555", msg)
+        self.assertNotIn("다른 창", msg)
+        self.assertFalse(self.r.taken)
+        self.assertIn("응답 시간을 재려고 보낸 요청이 통과함", text)
+        self.assertIn("측정값 3건 중", text)   # 답이 안 온 것을 빼고 정했다
+        self.assertEqual(self.events, ["send"])
+        self.assertLess(len(sent), 4 + 25)   # 응답을 받은 뒤로는 보내지 않는다 (0.05초 간격으로 0.8초쯤)
+        self.assertEqual(self.tab.send.call_args_list[0].args, ("Page.navigate", {"url": "https://pay/555"}))
+
+    def test_stop_while_measuring_still_checks_the_answer(self):
+        """재려고 보낸 요청의 응답을 기다리는 중에 [중단]해도, 그 요청이 예약이 됐으면 결제 화면을 띄운다."""
+        sent, fake_eval = self.probe_server(lambda n: (1.0, "#777"))
+        env = self.auto_env()
+        r = self.make(dry=False, eval_async=fake_eval, setting={"isOpened": False}, **env)
+        threading.Timer(3.6, r.cancel.set).start()   # 첫 측정(오픈 5.2초 전 = 3.3초 뒤)을 보낸 직후
+        with mock.patch.object(nf, "_tab", mock.Mock(id="PAY")):
+            ok, msg = r.run()
+        nf._front = None
+        self.assertTrue(ok)
+        self.assertIn("예약번호 777", msg)
+        self.assertIn("멈추려던 참에, 응답 시간을 재려고 보낸 요청이 예약을 잡은 것을 확인했습니다", "\n".join(self.logs))
+        self.assertEqual(len(sent), 1)
+        self.logs.clear()   # 응답이 거절이면 그대로 중단
+        sent, fake_eval = self.probe_server(lambda n: (1.0, "BizItem is not opened."))
+        r = self.make(dry=False, eval_async=fake_eval, setting={"isOpened": False}, **self.auto_env())
+        threading.Timer(3.6, r.cancel.set).start()
+        with self.assertRaisesRegex(nf.Abort, "중단했습니다"):
+            r.run()
+        self.assertEqual(r.probes_out, 0)
+
+    def test_measuring_is_skipped_when_it_got_too_late(self):
+        """회차 조회를 기다리다 늦어졌으면 그 회는 재지 않는다(늦게 재면 오픈 때까지 계정이 잠길 수 있다)."""
+        env = self.auto_env()
+        mock.patch.object(nf, "PROBE_LATE", 400).start()
+        r = self.make(dry=True, **env)
+        quick, calls = r.send_hourly, []
+
+        def slow_first(cb):   # 첫 조회만 0.9초 걸린다
+            calls.append(1)
+            threading.Timer(0.9 if len(calls) == 1 else 0, lambda: quick(cb)).start()
+        r.send_hourly = slow_first
+        self.assertTrue(r.run()[0])
+        text = "\n".join(self.logs)
+        self.assertIn("응답 시간 재기(오픈 5.2초 전) 건너뜀: 너무 늦었습니다", text)
+        self.assertEqual(text.count("판매 시작 전 거절"), 3)
+        self.assertIn("측정값 3건 중", text)
+
+    def test_start_keeps_flag_of_another_window_for_same_open(self):
+        """늦게 시작한(또는 다시 시작한) 창이 같은 오픈에서 다른 창이 남긴 '잡았음' 표시를 지우지 않는다: 요청을 보내지 않고 멈춘다.
+        지난 오픈의 표시나 이 창이 남긴 표시는 지우고 진행한다."""
+        env = self.auto_env()
+        r = self.make(dry=True, **env)
+        mine = {"win": "창 2", "time": "19:20", "bookingId": "9", "open": env["open_ms"]}
+        write(r.flag_file, mine)
+        t0 = time.time()
+        ok, msg = r.run()
+        self.assertTrue(ok)
+        self.assertIn("다른 창이 먼저 예약을 잡아 이 창은 멈췄습니다", msg)
+        self.assertIn("창 2 이 이미 이 오픈에서 예약을 잡았습니다 (19:20 회차). 이 창은 시작하지 않습니다.", "\n".join(self.logs))
+        self.assertLess(time.time() - t0, 2)
+        self.assertEqual(json.loads(read(r.flag_file)), mine)   # 그대로 둔다
+        self.assertEqual(self.events, [])
+        for stale in ({**mine, "open": env["open_ms"] - 86400000}, {**mine, "win": "창 1"}, None):   # 지난 오픈 / 내 표시 / 빈 파일
+            r = self.make(dry=True, **{**env, "auto": False, "open_ms": None if stale is None or stale["win"] == "창 2"
+                                       else round(nf.now_ms() + 2500)})
+            if stale is not None and stale["win"] == "창 1":
+                stale = {**stale, "open": r.a.open_ms}
+            write(r.flag_file, stale)
+            ok, msg = r.run()
+            self.assertIn("연습 끝: 가짜 응답으로 19:20 회차까지", msg)
+
+    def test_other_window_won_before_first_request(self):
+        """첫 요청을 보내기 전에 다른 창이 잡았으면(재려고 보낸 요청이 통과한 경우) 이 창은 보내지 않는다."""
+        env = self.auto_env()
+        r = self.make(dry=True, **env)
+        threading.Timer(4.5, lambda: write(r.flag_file)).start()   # 오픈 4초 전쯤
+        ok, msg = r.run()
+        text = "\n".join(self.logs)
+        self.assertTrue(ok)
+        self.assertIn("다른 창이 먼저 예약을 잡아 이 창은 멈췄습니다", msg)
+        self.assertIn("다른 창이 이미 예약을 잡아", text)
+        self.assertNotIn("예약 요청 #1", text)
+        self.assertEqual(self.events, [])
+
+    # ---- 시작할 때 계정 확인
+    def test_id_limit_blocks(self):
+        """업체가 아이디마다 예약 횟수를 정해 둔 상품: 이미 다 쓴 아이디는 시작되지 않는다."""
+        full = {"totalBookedCount": 1, "bookingCountSettingJson": {"maxPersonBookingCount": 1}}
+        with self.assertRaisesRegex(nf.Abort, r"더 예약할 수 없습니다 \(이미 1번 예약, 아이디당 1번까지\)"):
+            self.run_flow(dry=True, item_extra=full)
+        r = self.make(dry=True)
+        self.tab.evaluate.return_value = True   # 수량은 못 읽었지만 상품 화면에 안내 문구가 떠 있다
+        with self.assertRaisesRegex(nf.Abort, "더 예약할 수 없습니다. 업체가"):
+            r.run()
+        self.assertIn(nf.LIMIT_TEXT, self.tab.evaluate.call_args.args[0])
+        ok, msg = self.run_flow(dry=True, item_extra={**full, "totalBookedCount": 0})
+        self.assertTrue(ok)
+        self.assertIn("이 아이디의 이 상품 예약: 0/1 (아이디당 1번까지)", "\n".join(self.logs))
+
+    def test_npay_not_joined_blocks(self):
+        """네이버페이로 결제하는 상품인데 계정이 네이버페이에 가입돼 있지 않으면 시작되지 않는다."""
+        def check(open_in=600000, **kw):   # 준비 단계의 계정 확인만
+            r = self.make(dry=True, open_ms=None if open_in is None else round(nf.now_ms() + open_in), **kw)
+            r.tab, r.st, r.acc = self.tab, nf.load_state(), nf.account()
+            r.pause = lambda sec: None
+            r.check_account()
+        self.npay.return_value = "미가입"
+        with self.assertRaisesRegex(nf.Abort, "네이버페이에 가입돼 있지 않아"):
+            check()
+        self.npay.return_value = "확인불가"   # 확인하지 못한 것은 막지 않고 알린다
+        check()
+        self.assertIn("네이버페이: 확인불가 — 확인하지 못했습니다. 이 계정으로 결제할 수 있는지 직접 확인하세요.", "\n".join(self.logs))
+        self.npay.return_value = "가입됨"
+        check()
+        self.assertEqual(self.npay.call_count, 3)
+        check()   # 한 번 가입을 확인한 계정은 다시 열어 보지 않는다
+        self.assertEqual(self.npay.call_count, 3)
+        self.assertIn("네이버페이: 가입됨 (앞서 확인함)", self.logs[-1])
+        nf._NPAY_OK.clear()
+        check(open_in=None)   # 지금 바로 시도·오픈 임박: 6초 걸리는 확인으로 첫 요청을 늦추지 않는다
+        check(open_in=30000)
+        self.assertEqual(self.npay.call_count, 3)
+        self.assertIn("지금 바로 시도라 가입 확인은 건너뜁니다", self.logs[-2])
+        self.assertIn("오픈이 1분도 남지 않아 가입 확인은 건너뜁니다", self.logs[-1])
+        check(item_extra={"isNPayUsed": False})   # 네이버페이를 쓰지 않는 상품은 보지 않는다
+        self.assertEqual(self.npay.call_count, 3)
+        self.assertTrue(FIXTURE[0]["bizItem"]["isNPayUsed"])
+
+    def test_same_account_in_two_windows(self):
+        """다른 창이 같은 계정으로 걸어 뒀으면 시작되지 않는다. 다른 계정이면 대체 회차를 그 창과 겹치지 않게 고른다."""
+        mock.patch.object(nf, "instance_alive", return_value=True).start()
+        other = {"id": nf.id_hash(FIXTURE[0]["account"]), "item": "2000001", "day": "2026-12-24", "open": None, "dry": True,
+                 "fallback": "any"}
+        write(nf.run_file(0), other)
+        with self.assertRaisesRegex(nf.Abort, "창 1 와 같은 네이버 계정"):
+            self.run_flow(dry=True, win=1)
+        self.assertFalse(os.path.exists(nf.run_file(1)))
+        write(nf.run_file(0), {**other, "id": "someone-else"})
+        seen = []
+        r = self.make(dry=True, win=1, fallback="any")
+        real = r.check_account
+        r.check_account = lambda: (real(), seen.append(json.loads(read(nf.run_file(1)))))
+        self.assertTrue(r.run()[0])
+        self.assertEqual((seen[0]["item"], seen[0]["day"], seen[0]["id"], seen[0]["dry"], seen[0]["fallback"]),
+                         ("2000001", "2026-12-24", other["id"], True, "any"))
+        self.assertNotIn("tester01", json.dumps(seen[0]))   # 아이디 자체는 파일에 남기지 않는다
+        self.assertEqual(r.skip, 1)
+        self.assertIn("2번째 대체 회차부터 잡습니다", "\n".join(self.logs))
+        self.assertFalse(os.path.exists(nf.run_file(1)))   # 끝나면 지운다
+        for peer in ({"fallback": ""}, {"dry": False}, {"day": "2026-12-25"}):   # 대체 회차를 안 쓰는 창·실제 모드 창·다른 날짜는 세지 않는다
+            write(nf.run_file(0), {**other, "id": "someone-else", **peer})
+            r = self.make(dry=True, win=1, fallback="any")
+            self.assertTrue(r.run()[0])
+            self.assertEqual(r.skip, 0, peer)
+        mock.patch.object(nf, "instance_alive", return_value=False).start()   # 꺼진 창이 남긴 파일은 무시한다
+        write(nf.run_file(0), other)
+        self.assertTrue(self.run_flow(dry=True, win=1)[0])
+
+    def test_instance_alive_by_port(self):
+        """창이 떠 있는지는 그 창이 쥐고 있는 번호 배정용 포트로 안다."""
+        self.assertFalse(nf.instance_alive(1))
+        s = socket.socket()
+        s.bind(("127.0.0.1", nf.CLAIM_PORT + 1))
+        try:
+            self.assertTrue(nf.instance_alive(1))
+            self.assertFalse(nf.instance_alive(2))
+            write(nf.run_file(1), {"id": "x"})
+            write(nf.run_file(2), {"id": "y"})   # 꺼진 창이 남긴 것
+            self.assertEqual(nf.peers(0), [(1, {"id": "x"})])
+            self.assertEqual(nf.peers(1), [])
+        finally:
+            s.close()
+        self.assertFalse(nf.instance_alive(1))
 
     def test_dry_run_now(self):
         ok, msg = self.run_flow(dry=True)
@@ -513,11 +951,12 @@ class AppTest(unittest.TestCase):
     def test_defaults_and_names(self):
         d = self.d
         self.assertEqual(self.r.title(), "네이버 예약 도우미")
-        self.assertEqual((d.v_first.get(), d.v_side.get(), d.v_every.get(), d.cb_fb.get(), d.v_dry.get()),
-                         ("0.4", "전", "0.15", "안 함", False))
+        self.assertEqual((d.v_mode.get(), d.v_adj.get(), d.v_first.get(), d.v_side.get(), d.v_every.get(), d.cb_fb.get(),
+                          d.v_dry.get()), ("자동", "0.02", "0.24", "전", "0.15", "안 함", False))
         self.assertRegex(d.v_open.get(), r"^\d{4}-\d\d-\d\d 00:00:00$")   # 기본 오픈 시각 = 다음 자정
         seen = self.texts(self.r)
-        for name in ("이용방법", "첫 요청 시점", "전", "후", "다시 보내는 간격", "마감 시 대체 회차", "문항 답",
+        for name in ("이용방법", "첫 요청 시점", "자동", "직접", "자동일 때", "기준보다", "초 늦게", "직접 정할 때", "전", "후",
+                     "다시 보내는 간격", "마감 시 대체 회차", "문항 답",
                      "연습 모드 (실제 예약 요청은 보내지 않음)", "크롬 열기 · 로그인 확인", "시작", "중단"):
             self.assertIn(name, seen)
         self.assertEqual([t for t in seen if "발사" in t or "드라이런" in t or "(ms)" in t or "음수" in t], [])
@@ -530,6 +969,10 @@ class AppTest(unittest.TestCase):
         self.fill(v_first="0.25")
         with mock.patch.object(app.messagebox, "askyesno", return_value=False) as ask:
             d.on_start()   # 확인 창에서 [아니오]
+            self.assertIn("첫 요청: 자동 — 오픈 직전에 응답 시간을 재서 정함 (기준보다 0.02초 늦게. 재지 못하면 오픈 0.25초 전), "
+                          "이후 0.15초마다 다시 보냄", ask.call_args.args[1])
+            self.fill(v_mode="직접")
+            d.on_start()
             self.assertIn("첫 요청: 오픈 0.25초 전, 이후 0.15초마다 다시 보냄", ask.call_args.args[1])
             self.assertIn("마감 시 대체 회차: 안 함", ask.call_args.args[1])
             self.assertIn("실제 예약이 만들어집니다", ask.call_args.args[1])
@@ -541,13 +984,15 @@ class AppTest(unittest.TestCase):
         self.fill(v_first="-0.4")   # 음수는 받지 않는다: 전·후는 옆에서 고른다
         d.on_start()
         self.assertIn("전인지 후인지는 옆에서 고르세요", self.warn.call_args.args[1])
-        self.run_.assert_not_called(); self.save.assert_not_called(); self.chrome.assert_not_called()
+        self.run_.assert_not_called()
+        self.save.assert_not_called()
+        self.chrome.assert_not_called()
         self.assertFalse(d.running)
 
     def test_start_passes_ms_and_saves_as_typed(self):
         """[시작]: 초로 적은 값이 ms 로 넘어가고, 화면에 적은 그대로 저장된다. 연습 모드는 확인 창 없이 시작한다."""
         d = self.d
-        self.fill(v_first="0.05", v_side="후", v_every="0.2", v_dry=True)
+        self.fill(v_first="0.05", v_side="후", v_every="0.2", v_dry=True, v_mode="직접")
         self.run_.return_value = (True, "연습 끝")
         with mock.patch.object(app.messagebox, "askyesno") as ask, mock.patch.object(app.messagebox, "showinfo") as info:
             d.on_start()
@@ -559,25 +1004,60 @@ class AppTest(unittest.TestCase):
         ask.assert_not_called()
         a = self.run_.call_args.args[0]
         self.assertEqual((a.biz, a.item, a.time, a.send_ms, a.gap_ms, a.dry), ("1", "2", "19:20", 50, 200, True))
+        self.assertEqual((a.auto, a.adjust_ms, a.probe_at, a.win), (False, 0, [], 0))
         saved = self.save.call_args.args[0]
-        self.assertEqual((saved["first"], saved["side"], saved["every"]), ("0.05", "후", "0.2"))
+        self.assertEqual((saved["wins"], saved["every"], saved["mode"]),
+                         ({"0": {"first": "0.05", "side": "후", "adj": "0.02"}}, "0.2", "직접"))
         self.assertNotIn("open", saved)
+        self.assertNotIn("first", saved)
         self.assertEqual(info.call_args.args[1], "연습 끝")
         self.assertFalse(d.running)
 
     def test_profile_restored(self):
-        with mock.patch.object(app, "load_profile", return_value={"url": self.URL, "first": "0.1", "side": "후", "every": "0.2"}):
+        p = {"url": self.URL, "every": "0.2", "mode": "직접",
+             "wins": {"0": {"first": "0.1", "side": "후", "adj": "0.03"}, "1": {"first": "0.3", "side": "전", "adj": "0.07"}}}
+        with mock.patch.object(app, "load_profile", return_value=p):
             d = app.App(tk.Toplevel(self.r))
-        self.assertEqual((d.v_url.get(), d.v_first.get(), d.v_side.get(), d.v_every.get()), (self.URL, "0.1", "후", "0.2"))
-        with mock.patch.object(app, "load_profile", return_value={"send": "-400", "gap": "150", "side": "뒤"}):
-            d = app.App(tk.Toplevel(self.r))   # 예전(ms) 저장값·모르는 값은 버리고 기본값
-        self.assertEqual((d.v_first.get(), d.v_side.get(), d.v_every.get()), ("0.4", "전", "0.15"))
+            d2 = app.App(tk.Toplevel(self.r), 1)   # 창마다 따로 둔 값은 그 창 것만 읽는다
+            d3 = app.App(tk.Toplevel(self.r), 2)   # 저장한 적 없는 창은 그 창 번호의 기본값
+            self.assertEqual(d2.to_save(d2.values())["wins"]["0"], p["wins"]["0"])   # 저장할 때 다른 창의 값은 그대로 둔다
+        self.assertEqual((d.v_url.get(), d.v_first.get(), d.v_side.get(), d.v_every.get(), d.v_mode.get(), d.v_adj.get()),
+                         (self.URL, "0.1", "후", "0.2", "직접", "0.03"))
+        self.assertEqual((d2.v_url.get(), d2.v_first.get(), d2.v_side.get(), d2.v_adj.get()), (self.URL, "0.3", "전", "0.07"))
+        self.assertEqual((d3.v_first.get(), d3.v_side.get(), d3.v_adj.get(), d3.v_mode.get()), ("0.22", "전", "0.04", "직접"))
+        old = {"send": "-400", "gap": "150", "side": "뒤", "first": "0.4", "mode": "빨리"}
+        with mock.patch.object(app, "load_profile", return_value=old):
+            d = app.App(tk.Toplevel(self.r))   # 예전 판의 저장값(창 구분 없는 첫 요청 시점)·모르는 값은 버리고 기본값
+        self.assertEqual((d.v_first.get(), d.v_side.get(), d.v_every.get(), d.v_mode.get()), ("0.24", "전", "0.15", "자동"))
+
+    def test_auto_settings(self):
+        """자동: 창 번호마다 기본값이 다르고(다른 때에 보내고, 같은 순간에 재지 않게), 재는 때가 실행 설정으로 넘어간다."""
+        ok = dict(url=self.URL, day="2026-12-27", time_="14:25", open_at="2026-12-21 00:00:00", first="0.24", side="전",
+                  every="0.15", fallback="", answers="", dry=False, now=dt.datetime(2026, 12, 20, tzinfo=nf.KST))
+        a = app.check_start(**ok, mode="자동", adj="0.02", win=0)
+        self.assertEqual((a.auto, a.adjust_ms, a.probe_at, a.send_ms, a.win), (True, 20, [40.5, 30.5, 20.5, 10.5], -240, 0))
+        a = app.check_start(**ok, mode="자동", adj="0.06", win=1)
+        self.assertEqual((a.adjust_ms, a.probe_at, a.win), (60, [44.5, 34.5, 24.5, 14.5], 1))
+        self.assertEqual(app.check_start(**ok, mode="자동", adj="0", win=2).probe_at, [42.5, 32.5, 22.5, 12.5])
+        self.assertEqual(app.first_text(a), "자동 — 오픈 직전에 응답 시간을 재서 정함 (기준보다 0.06초 늦게. 재지 못하면 오픈 0.24초 전)")
+        a = app.check_start(**ok)   # 직접
+        self.assertEqual((a.auto, a.adjust_ms, a.probe_at, app.first_text(a)), (False, 0, [], "오픈 0.24초 전"))
+        for bad, msg in (({"adj": "-0.02"}, "기준보다 늦출 시간"), ({"adj": "빨리"}, "기준보다 늦출 시간"),
+                         ({"adj": "0.5"}, "0 ~ 0.3초"), ({"adj": "20"}, "단위는 초"), ({"mode": "알아서"}, "자동으로 정할지")):
+            with self.assertRaisesRegex(ValueError, msg):
+                app.check_start(**{**ok, "mode": "자동", "adj": "0.02", **bad})
+        self.assertEqual((len(app.WIN_ADJ), len(app.WIN_FIRST), len(app.WIN_SHIFT)), (nf.MAX_WIN,) * 3)
+        for adj, first in zip(app.WIN_ADJ, app.WIN_FIRST):   # 못 쟀을 때의 시점 = 오픈 0.26초 전에서 그 창의 여유만큼 늦게
+            self.assertAlmostEqual(float(first), 0.26 - float(adj))
+        self.assertEqual(len({x + s for s in app.WIN_SHIFT for x in app.PROBE_BASE}), 20)   # 창끼리 재는 때가 겹치지 않는다
 
     def test_help(self):
         w = self.d.show_help()
         text = w.txt.get("1.0", "end")
         for s in ("결제는 프로그램이 하지 않습니다", "첫 요청 시점", "0.4 + 전 = 오픈 0.4초 전에 보냄", "전·후 어느 쪽이든 됩니다",
-                  "약 3초 동안", "다시 보내는 간격", "연습 모드", "닫지 마세요", ".naverbooking.log"):
+                  "약 3초 동안", "다시 보내는 간격", "연습 모드", "닫지 마세요", ".naverbooking.log",
+                  "첫 요청 시점 — 자동 (기본)", "가장 빨랐던 값을 기준으로", "계정 여러 개로 걸기", "한 창이 예약을 잡으면 나머지 창은 멈춥니다",
+                  "네이버페이에 가입돼 있는지", "한 아이디로 한 번만"):
             self.assertIn(s, text)
         self.assertNotRegex(text, "발사|드라이런|음수")
         self.assertIs(self.d.show_help(), w)   # 두 번 눌러도 창은 하나

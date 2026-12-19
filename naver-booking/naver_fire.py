@@ -5,13 +5,20 @@ naver-booking-requester/book.mjs(반복 요청 방식)의 파이썬판이다. �
  - 그래서 오픈 전에는 조회만 하고, 정한 시각(오픈 기준 send_ms)에 첫 예약 요청을 보낸 뒤 gap_ms 간격으로 계속 보낸다.
    튕긴 요청은 락을 늘리지 않으므로 락이 풀리는 순간 가장 먼저 닿은 1건이 다시 심사받는다.
  - 결제는 사람이 한다. 성공하면 그 탭을 결제 화면으로 보낸다.
+ - 첫 요청 시점 자동 조정(2026-12-20, 원본의 --probe/--adjust/--basis=min): 오픈 45~10초 전에 목표 회차로 예약 요청을 보내면
+   '판매 시작 전'으로 거절된다. 그 응답 시간으로 서버가 요청을 받아 판매 시작 여부를 확인하기까지 걸리는 시간을 재서,
+   가장 빨랐던 응답을 기준으로 그 확인이 오픈 직후에 떨어지도록 첫 요청 시점을 정한다.
+ - 계정마다 프로그램을 하나씩 띄운다(창 1, 창 2 …). 창들은 홈 폴더의 작은 파일로 측정값과 '잡았음' 표시를 나눈다.
 """
 import datetime as dt
+import hashlib
 import json
 import math
 import os
 import queue
+import random
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -37,6 +44,25 @@ PREP = 80000          # 오픈 몇 ms 전에 마지막 준비(시계 재측정·
 CHECK_EVERY = 600000  # 기다리는 동안 탭·로그인을 점검하는 간격(ms)
 REFRESH_MIN = 12000   # 오픈까지 이보다 적게 남았으면 마지막 준비를 건너뛴다(ms)
 NAP = 20000           # 기다리는 동안 한 번에 자는 최대 시간(ms). 깰 때마다 PC 가 잠들었다 깼는지 본다
+PREP_AUTO = 90000     # 첫 요청 시점을 자동으로 정할 때의 PREP (오픈 45초 전부터 응답 시간을 재야 해서 조금 일찍 준비한다)
+PROBE_MIN = 8         # 오픈 몇 초 전보다 늦게는 응답 시간을 재지 않는다 (한 번 재면 그 계정이 3~4초 잠긴다)
+PROBE_LATE = 3000     # 재기로 한 시각을 이만큼(ms) 넘겼으면 그 회는 건너뛴다
+PROBE_KEEP = 70000    # 오픈 전 이 시간(ms) 안에 잰 값만 쓴다
+SEND_EARLIEST, SEND_LATEST = -500, -150   # 자동으로 정한 첫 요청 시점의 허용 범위(오픈 기준 ms)
+GAP_LIMIT = 40        # 창끼리 응답 시간의 가운데값이 이보다(ms) 크게 다르면 자기 창에서 잰 값만 쓴다
+BACK_EXTRA = 32       # 서버가 판매 시작 여부를 확인한 뒤 응답이 돌아오기까지: 편도 + 이 값(ms)으로 본다.
+#                       원본(Node)은 편도를 35~40ms 로 재고(리다이렉트를 따라가는 요청으로 재서 실제보다 크다) 그 값을 뺀다.
+#                       이 프로그램은 편도를 실제에 가깝게(같은 PC 에서 약 8ms) 재므로, 원본과 같은 시점이 나오도록 더해 준다.
+#                       2026-12-20 실전: 원본 기준으로 확인이 오픈 −1ms 에 걸린 요청도 거절됐다 — 줄이면 거절이 늘어난다.
+DRY_MS, DRY_JIT, DRY_LOCK = 330, 30, 3000   # 연습 모드 가짜 응답: 응답 시간(ms) ± 흔들림, 판정 뒤 잠기는 시간(ms)
+SHARE = os.path.expanduser("~")   # 창들이 같이 쓰는 파일(측정값·'잡았음' 표시·실행 중인 계정)을 두는 폴더
+CLAIM_PORT = 19323    # 창 번호 배정용(127.0.0.1). 키이스케이프(19223~)와 겹치지 않게
+MAX_WIN = 5           # 동시에 띄울 수 있는 창 수
+PAY_URL = "https://pay.naver.com/"
+PAY_SKIP = 60000      # 오픈까지 이보다(ms) 적게 남았으면('지금 바로' 포함) 네이버페이 가입 확인(6초쯤 걸림)을 건너뛴다
+_NPAY_OK = set()      # 이번 실행에서 네이버페이 가입을 확인한 계정(견주는 값). 다시 시작할 때 또 확인하지 않는다
+LIMIT_TEXT = "최대 예약 가능 인원/수량을 초과"   # 아이디당 예약 수량을 다 쓴 계정에게 상품 화면이 보여 주는 안내
+PRE_OPEN = re.compile(r"^(BizItem is not opened\.|RT37)$")   # '판매 시작 전' 거절
 TERMS_VERSION = "20260831"    # 화면 코드의 srvAgrVer 마지막 값 (2026-12-11 확인)
 WEB_VERSION = "261217-1442"   # 화면 요청에서 읽지 못했을 때만 쓰는 x-booking-web-version
 LOGIN_URL = "https://nid.naver.com/nidlogin.login?mode=form&url="
@@ -306,13 +332,15 @@ def default_headers(ua):
 def gql_expr(op, variables, headers):
     body = json.dumps({"operationName": op, "variables": variables, "query": QUERIES[op]},
                       ensure_ascii=False, separators=(",", ":"))
-    return ("fetch('/graphql?opName=%s',{method:'POST',credentials:'include',headers:%s,body:%s})"
-            ".then(async r=>({status:r.status,text:await r.text()}),e=>({status:0,text:String(e)}))"
+    # ms = 탭 안에서 잰 응답 시간(보낸 순간 ~ 본문을 다 받은 순간). 프로그램 쪽 지연이 섞이지 않는다
+    return ("(t=>fetch('/graphql?opName=%s',{method:'POST',credentials:'include',headers:%s,body:%s})"
+            ".then(async r=>({status:r.status,text:await r.text(),ms:performance.now()-t}),"
+            "e=>({status:0,text:String(e),ms:performance.now()-t})))(performance.now())"
             % (op, json.dumps(headers), json.dumps(body)))
 
 
 def _result(v, err=None):
-    """{status, text, json} 으로 맞춘다."""
+    """{status, text, json[, ms]} 으로 맞춘다."""
     r = v if isinstance(v, dict) else {"status": 0, "text": str(err if err is not None else v)}
     try:
         r["json"] = json.loads(r.get("text") or "")
@@ -621,6 +649,147 @@ def keep_awake(on):
         pass
 
 
+# ---------------------------------------------------------------- 첫 요청 시점 자동 조정 (원본 calib.mjs 와 같은 계산)
+def median(v):
+    s = sorted(v)
+    n = len(s)
+    return s[(n - 1) // 2] if n % 2 else math.floor((s[n // 2 - 1] + s[n // 2]) / 2 + 0.5)
+
+
+def calibrate(samples, me, one_way, adjust, basis="min"):
+    """오픈 직전에 잰 '판매 시작 전' 거절의 응답 시간으로 첫 요청 시점을 정한다.
+    samples: [{win, ms, code}], me: 이 창 이름, one_way: 확인 뒤 응답이 돌아오는 시간(ms), adjust: 기준에서 옮길 ms(양수 = 늦게).
+    응답 시간 = 가는 시간 + 서버가 받아서 판매 시작 여부를 확인하기까지 + 돌아오는 시간. 여기서 돌아오는 시간을 뺀 만큼
+    일찍 보내면 그 확인이 오픈 순간에 걸린다. basis 'min' = 가장 빨랐던 응답 기준(가장 빨리 처리돼도 확인이 오픈 뒤에 오게),
+    'median' = 가운데값 기준(확인이 오픈 정각에 걸려 거절될 확률이 반반 — 2026-12-20 실전에서 두 계정 모두 거절됨).
+    기본은 모든 창의 값을 합쳐 쓰고, 창끼리 가운데값이 GAP_LIMIT 보다 크게 다르면 이 창 것만 쓴다.
+    돌려주는 값: (오픈 기준 첫 요청 ms — 정하지 못하면 None, 기록할 글들)"""
+    lines, groups = [], {}
+    for p in samples:
+        groups.setdefault(p.get("code"), []).append(p)
+    use = max(groups.values(), key=len) if groups else []   # 거절 종류가 섞였으면 많은 쪽만 쓴다
+
+    def ms(a):
+        return [p["ms"] for p in a]
+
+    def show(a):
+        return "%s (가운데 %dms)" % (", ".join("%d" % x for x in ms(a)), median(ms(a))) if a else "없음"
+    mine, others = [p for p in use if p.get("win") == me], [p for p in use if p.get("win") != me]
+    if use:
+        lines.append("응답 시간 측정값(ms): 이 창 %s / 다른 창 %s" % (show(mine), show(others)))
+    pick, how = use, "모든 창의"
+    if len(mine) >= 2 and len(others) >= 2:
+        gap = abs(median(ms(mine)) - median(ms(others)))
+        if gap > GAP_LIMIT:   # 이 창 값이 2건뿐이면 아래에서 '부족'으로 끝난다 (남의 값으로 맞추지 않는다)
+            pick, how = mine, "창끼리 %dms 차이가 나서 이 창의" % gap
+    elif not others:
+        how = "이 창의"
+    if len(pick) < 3:
+        lines.append("측정값이 %d건뿐이라 첫 요청 시점을 자동으로 정하지 못했습니다." % len(pick))
+        return None, lines
+    ref = min(ms(pick)) if basis == "min" else median(ms(pick))
+    base = -(ref - one_way)
+    want = base + adjust
+    off = max(SEND_EARLIEST, min(SEND_LATEST, want))
+    lines.append("측정 결과: %s 측정값 %d건 중 %s %dms − 돌아오는 시간 %dms → 기준 %s"
+                 % (how, len(pick), "가장 빠른 응답" if basis == "min" else "가운데값", ref, one_way, send_text(base)))
+    lines.append("자동 조정: 기준에서 %s초 %s → 첫 요청을 %s 에 보냅니다%s"
+                 % (secs(abs(adjust)), "늦게" if adjust >= 0 else "일찍", send_text(off),
+                    "" if off == want else " (%s 는 허용 범위 %s ~ %s 밖이라 제한)"
+                    % (send_text(want), send_text(SEND_EARLIEST), send_text(SEND_LATEST))))
+    return off, lines
+
+
+# ---------------------------------------------------------------- 창끼리 나누는 파일 (홈 폴더)
+def share_file(kind, item, day, dry=False):
+    """kind 'probe' = 응답 시간 측정값(.jsonl), 'won' = 한 창이 예약을 잡았다는 표시."""
+    name = ".naverbooking_%s_%s_%s%s.%s" % (kind, item, day, "_dry" if dry else "", "jsonl" if kind == "probe" else "flag")
+    return os.path.join(SHARE, name)
+
+
+def sweep_share(days=3):
+    """오래된 측정값·표시 파일을 지운다."""
+    try:
+        for f in os.listdir(SHARE):
+            if re.match(r"\.naverbooking_(probe|won)_", f):
+                path = os.path.join(SHARE, f)
+                if time.time() - os.path.getmtime(path) > days * 86400:
+                    os.remove(path)
+    except OSError:
+        pass
+
+
+def run_file(n):
+    return os.path.join(SHARE, ".naverbooking_run_%d.json" % n)
+
+
+def instance_alive(n):
+    """창 n 의 프로그램이 떠 있는지. 프로그램은 뜰 때 번호 배정용 포트를 쥐고 끝날 때까지 놓지 않는다."""
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", CLAIM_PORT + n))
+    except OSError:
+        return True
+    finally:
+        s.close()
+    return False
+
+
+def peers(me):
+    """다른 창들이 지금 걸어 둔 실행: [(창 번호, {id, item, day, open})]. 꺼진 창이 남긴 파일은 무시한다."""
+    out = []
+    for n in range(MAX_WIN):
+        if n == me:
+            continue
+        try:
+            with open(run_file(n), encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(info, dict) and instance_alive(n):
+            out.append((n, info))
+    return out
+
+
+def clear_run(n):
+    try:
+        os.remove(run_file(n))
+    except OSError:
+        pass
+
+
+def id_hash(acc):
+    """계정을 서로 견줄 때 쓰는 값. 아이디 자체는 파일에 남기지 않는다."""
+    s = str((acc or {}).get("userId") or (acc or {}).get("id") or "")
+    return hashlib.sha256(("naverbooking:" + s).encode("utf-8")).hexdigest()[:16] if s else ""
+
+
+def npay_state(port, wait=6, sleep=time.sleep):
+    """이 크롬의 계정이 네이버페이에 가입돼 있는지. 새 탭으로 네이버페이 홈을 열어 마지막 주소만 읽고 닫는다
+    (가입·동의 버튼은 누르지 않는다). '가입됨' | '미가입' | '로그아웃' | '확인불가'"""
+    try:
+        tab = Tab(port, _http(port, "/json/new?" + PAY_URL, "PUT"))
+    except Exception:
+        return "확인불가"
+    url = ""
+    try:
+        sleep(wait)
+        url = tab.evaluate("location.href.split('?')[0]", timeout=5) or ""
+    except CdpError:
+        pass
+    finally:
+        try:
+            tab.send("Page.close", timeout=3)
+        except CdpError:
+            pass
+        tab.close()
+    if "nid.naver.com" in url:
+        return "로그아웃"
+    if re.search(r"join|agree|signup|block", url):
+        return "미가입"
+    return "가입됨" if "pay.naver.com" in url else "확인불가"
+
+
 # ---------------------------------------------------------------- 화면에서 쓰는 조회
 _tab = None     # 프로그램이 쓰는 탭
 _front = None   # 앞에 두어야 하는 탭(결제 화면)의 id
@@ -690,7 +859,9 @@ def login(biz, item, port=None):
 
 # ---------------------------------------------------------------- 실행
 class Run:
-    """한 번의 예약 시도. a: biz, item, day, time, open_ms(None=지금), send_ms, gap_ms, fallback, answers, dry, port"""
+    """한 번의 예약 시도. a: biz, item, day, time, open_ms(None=지금), send_ms, gap_ms, fallback, answers, dry, port
+    있어도 되고 없어도 되는 것: auto(첫 요청 시점을 오픈 직전에 재서 정할지), adjust_ms(재서 구한 기준에서 옮길 ms),
+    probe_at(오픈 몇 초 전에 잴지의 목록), win(창 번호, 0부터 — 다른 창과 계정·대체 회차를 맞출 때 쓴다)"""
 
     def __init__(self, a, cancel=None, on_event=None, clock=None):
         self.a, self.cancel, self.on_event = a, cancel or threading.Event(), on_event or (lambda kind: None)
@@ -702,6 +873,19 @@ class Run:
         self.logged_out = False   # 기다리는 동안 로그인이 풀린 것을 봤는지
         self._exprs, self.why = {}, ""
         self.label = "[자동예약 %s] 닫지 마세요" % a.time
+        self.auto, self.adjust, self.win = bool(getattr(a, "auto", False)), getattr(a, "adjust_ms", 0), getattr(a, "win", None)
+        self.me = "창 %d" % ((self.win or 0) + 1)
+        self.probe_at = (sorted({x for x in getattr(a, "probe_at", ()) if x >= PROBE_MIN}, reverse=True)
+                         if self.auto else [])   # 응답 시간을 잴 때(오픈 몇 초 전), 이른 것부터
+        self.probing, self.probes_out = bool(self.probe_at), 0   # 계속 잴지, 응답을 기다리는 측정 요청 수
+        self.early = None      # 측정하려고 보낸 요청이 통과해 버린 경우의 예약
+        self.taken = False     # 다른 창이 먼저 잡았는지
+        self.skip = 0          # 대체 회차를 고를 때 건너뛸 수(앞 번호 창과 겹치지 않게)
+        self.registered = False
+        self.flagged = False   # '잡았음' 표시를 내가 썼는지
+        self.name = ""         # 상품 이름
+        self.flag_file = share_file("won", a.item, a.day, a.dry)
+        self.probe_file = share_file("probe", a.item, a.day, a.dry)
 
     # ---- 공통 도구
     def log(self, m):
@@ -743,16 +927,17 @@ class Run:
     def send_submit(self, body, cb):
         if self.a.dry:   # 가짜 응답: 3초 락과 오픈 전 거절을 흉내 낸다
             at = self.ck.srv()
+            d = max(2 * self.ck.one_way, DRY_MS + random.uniform(-DRY_JIT, DRY_JIT))   # 가짜 응답 시간(ms)
 
             def err(m):
                 return {"errors": [{"message": m, "extensions": {"code": m}}]}
-            if at - self.last_dry < 3000:
+            if at - self.last_dry < DRY_LOCK:
                 j = err("Duplicated")
             else:
-                self.last_dry = at
-                j = (err("BizItem is not opened.") if not self.now and at + self.ck.one_way < self.open_at
+                self.last_dry = at   # 가짜 서버는 응답 시간에서 돌아오는 시간을 뺀 때에 판매 시작 여부를 확인한다
+                j = (err("BizItem is not opened.") if not self.now and at + d - self.back() < self.open_at
                      else {"data": {"submitBooking": {"bookingId": "DRY-RUN"}}})
-            threading.Timer(0.15, lambda: cb({"status": 200, "text": json.dumps(j), "json": j})).start()
+            threading.Timer(d / 1000, lambda: cb({"status": 200, "text": json.dumps(j), "json": j, "ms": d})).start()
             return
         key = body["slotId"]
         if key not in self._exprs:
@@ -842,6 +1027,92 @@ class Run:
         if not dig(self.sup, "contact", "requesterPhoneNumberItem", "unmaskedSha512Hex"):
             raise Abort("네이버 예약에 저장된 예약자 연락처가 없어 신청서를 채울 수 없습니다. "
                         "이 계정으로 네이버 예약 신청서를 한 번 열어 연락처를 확인한 뒤 다시 시도하세요.")
+        self.check_account()
+
+    def check_account(self):
+        """걸어도 되는 계정인지 본다: 아이디당 예약 수량, 다른 창과 같은 계정, 네이버페이 가입.
+        결제 못 하는 계정이 자리를 잡으면 그 자리를 잃고 다른 창까지 멈춘다(2026-12-18 에 실제로 겪음)."""
+        a, item = self.a, self.st.get("bizItem") or {}
+        booked, limit = item.get("totalBookedCount"), dig(item, "bookingCountSettingJson", "maxPersonBookingCount")
+        counted = isinstance(booked, int) and isinstance(limit, int) and limit > 0
+        soon = a.open_ms is None or a.open_ms - self.ck.srv() < PAY_SKIP   # 지금 바로 시도하거나 오픈이 코앞
+        if not counted and not soon:   # 수량을 못 읽었으면 화면이 안내 문구를 그릴 시간을 준다
+            self.pause(1.5)
+        try:   # 상품 화면의 안내 문구로도 본다
+            shown = self.tab.evaluate("document.body.innerText.includes(%s)" % json.dumps(LIMIT_TEXT, ensure_ascii=False),
+                                      timeout=5) is True
+        except CdpError:
+            shown = False
+        if shown or (counted and booked >= limit):
+            raise Abort("이 아이디는 이 상품을 더 예약할 수 없습니다%s. 업체가 아이디마다 예약 횟수를 정해 두었습니다.\n"
+                        "다른 아이디로 로그인한 뒤 다시 시작하세요."
+                        % (" (이미 %d번 예약, 아이디당 %d번까지)" % (booked, limit) if counted else ""))
+        if counted:
+            self.log("이 아이디의 이 상품 예약: %d/%d (아이디당 %d번까지)" % (booked, limit, limit))
+        mine = id_hash(self.acc)
+        if self.win is not None:
+            for n, info in peers(self.win):
+                o = info.get("open")
+                near = o is None or a.open_ms is None or abs(o - a.open_ms) < 120000
+                if mine and info.get("id") == mine and near:
+                    raise Abort("창 %d 와 같은 네이버 계정입니다. 같은 계정으로 두 창에서 같이 걸면 서로 요청을 막습니다.\n"
+                                "창마다 다른 계정으로 로그인하세요." % (n + 1))
+            try:
+                with open(run_file(self.win), "w", encoding="utf-8") as f:
+                    json.dump({"id": mine, "item": a.item, "day": a.day, "time": a.time, "open": a.open_ms,
+                               "dry": bool(a.dry), "fallback": a.fallback}, f)
+                self.registered = True
+            except OSError:
+                pass
+        if bool(item.get("isNPayUsed")) and dig(self.st, "business", "nPayRegStatusCode") == "PA01":
+            if mine and mine in _NPAY_OK:
+                self.log("네이버페이: 가입됨 (앞서 확인함)")
+            elif soon:   # 확인에 6초쯤 걸린다: 첫 요청을 늦추지 않는다
+                self.log("네이버페이로 결제하는 상품입니다. %s 가입 확인은 건너뜁니다 — 이 계정으로 결제할 수 있는지 직접 확인하세요."
+                         % ("지금 바로 시도라" if a.open_ms is None else "오픈이 1분도 남지 않아"))
+            else:
+                self.log("네이버페이로 결제하는 상품입니다. 이 계정이 네이버페이에 가입돼 있는지 확인합니다 (새 탭이 잠깐 열렸다 닫힙니다).")
+                state = npay_state(a.port or PORT, sleep=self.pause)
+                if state == "미가입":
+                    raise Abort("이 계정은 네이버페이에 가입돼 있지 않아 이 상품을 결제할 수 없습니다.\n예약을 잡아도 결제하지 못하면 "
+                                "자리가 풀립니다. 네이버페이에 가입하거나 다른 계정으로 로그인한 뒤 다시 시작하세요.")
+                if state == "가입됨" and mine:
+                    _NPAY_OK.add(mine)
+                self.log("네이버페이: %s%s"
+                         % (state, "" if state == "가입됨" else " — 확인하지 못했습니다. 이 계정으로 결제할 수 있는지 직접 확인하세요."))
+
+    def ahead(self):
+        """앞 번호 창 가운데 같은 상품·날짜를 대체 회차까지 걸어 둔 창의 수 (연습 모드는 연습 모드끼리만 센다)."""
+        if self.win is None:
+            return 0
+        me = (self.a.item, self.a.day, bool(self.a.dry))
+        return sum(1 for n, i in peers(self.win)
+                   if n < self.win and i.get("fallback") and (i.get("item"), i.get("day"), bool(i.get("dry"))) == me)
+
+    # ---- 창끼리 나누는 것
+    def flag_taken(self):
+        """다른 창이 이미 예약을 잡았다는 표시가 있는지. 내가 쓴 표시는 세지 않는다."""
+        return not self.flagged and os.path.exists(self.flag_file)
+
+    def read_flag(self):
+        """표시 파일의 내용. 파일이 없으면 None, 읽을 수 없는 내용이면 {}."""
+        try:
+            with open(self.flag_file, encoding="utf-8") as f:
+                info = json.loads(f.read() or "{}")
+        except OSError:
+            return None
+        except ValueError:
+            return {}
+        return info if isinstance(info, dict) else {}
+
+    def write_flag(self, t, booking_id):
+        """내가 잡았다는 표시를 남긴다 (어느 오픈의 것인지도 적는다 — 늦게 시작한 창이 지우지 않게)."""
+        self.flagged = True
+        try:
+            with open(self.flag_file, "w", encoding="utf-8") as f:
+                json.dump({"win": self.me, "time": t, "bookingId": booking_id, "open": self.a.open_ms}, f, ensure_ascii=False)
+        except OSError as e:
+            self.log("경고: '잡았음' 표시를 남기지 못했습니다 — 다른 창이 멈추지 않을 수 있습니다: %s" % e)
 
     def check_login(self):
         """기다리는 동안 10분마다: 탭과 로그인이 살아 있는지 본다."""
@@ -870,6 +1141,7 @@ class Run:
             return
         self.acc, self.sup = acc, supply(self.tab, self.a.biz, self.a.item, 3) or self.sup
         self.slot = self.input = None   # 다음 조회에서 본문을 다시 만든다
+        self._exprs.clear()             # 미리 만들어 둔 요청에는 옛 토큰이 들어 있다
         self.log("다시 로그인된 것을 확인했습니다. 신청서를 새로 만듭니다.")
         self.on_event("login_ok")
 
@@ -907,6 +1179,96 @@ class Run:
             self.drain()
         return box[0] if box else None
 
+    # ---- 첫 요청 시점 자동 조정
+    def probe(self, t, sec):
+        """오픈 sec 초 전(서버 시각 t): 목표 회차로 예약 요청 1건을 보내 '판매 시작 전' 거절의 응답 시간을 잰다.
+        응답은 기다리지 않는다. 상품이 '판매 전'일 때만 부른다 — 판매 중이면 이 요청이 실제 예약이 된다."""
+        ck, when = self.ck, "오픈 %s초 전" % ("%g" % sec)
+        if not self.probing:
+            return
+        if ck.srv() > t + PROBE_LATE:
+            self.log("응답 시간 재기(%s) 건너뜀: 이미 지났습니다." % when)
+            return
+        self.until(t)
+        if not self.input:
+            self.poll_wait(5)
+        if self.early or not self.probing:   # 기다리는 사이 앞서 잰 요청의 응답이 왔다 (예약이 됐거나, 그만 재기로 했다)
+            return
+        if not self.input:
+            self.log("응답 시간 재기(%s) 건너뜀: %s 회차가 아직 안 보입니다." % (when, self.a.time))
+            return
+        if self.flag_taken():
+            self.probing = False
+            self.log("다른 창이 이미 예약을 잡아 응답 시간 재기를 그만둡니다.")
+            return
+        if ck.srv() > t + PROBE_LATE or self.open_at - ck.srv() < PROBE_MIN * 1000:   # 회차 조회를 기다리다 늦어졌다
+            self.log("응답 시간 재기(%s) 건너뜀: 너무 늦었습니다 (지금 재면 오픈 때까지 이 계정이 잠길 수 있습니다)." % when)
+            return
+        sent, at, t0 = ck.srv(), ck.stamp(), now_ms()
+        self.probes_out += 1
+
+        def got(r, t1):
+            self.probes_out -= 1
+            ms = r.get("ms")   # 탭 안에서 잰 값. 없으면 프로그램이 잰 값
+            ms = round(ms) if isinstance(ms, (int, float)) and 0 <= ms < 60000 else round(t1 - t0)
+            data = dig(r, "json", "data", "submitBooking")
+            if isinstance(data, dict) and data.get("bookingId"):   # 상품이 예정보다 일찍 열려 있었다: 그대로 예약 성공
+                self.early, self.probing = {"data": data, "sent": sent, "t": self.a.time}, False
+                self.write_flag(self.a.time, data["bookingId"])
+                self.log("✔ %s 예약 성공 (응답 시간을 재려고 보낸 요청이 통과함 — 상품이 예정보다 일찍 열림, %s 보냄, 응답 %dms): "
+                         "bookingId=%s %s" % (self.a.time, at, ms, data["bookingId"], json.dumps(data, ensure_ascii=False)[:300]))
+                return
+            errs = dig(r, "json", "errors")
+            code = (" / ".join(str(dig(e, "extensions", "code") or dig(e, "message")) for e in errs)
+                    if isinstance(errs, list) else "HTTP %s" % r.get("status"))
+            ok = bool(PRE_OPEN.match(code))
+            self.log("응답 시간 재기 (%s, %s 보냄): %dms — %s%s"
+                     % (when, at, ms, "판매 시작 전 거절(%s)" % code if ok else code,
+                        "" if ok else " — 측정값에서 뺌 :: " + str(r.get("text") or "")[:200]))
+            if ok:
+                try:
+                    with open(self.probe_file, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"win": self.me, "sentSrv": round(sent), "ms": ms, "code": code}) + "\n")
+                except OSError as e:
+                    self.log("측정값을 적지 못했습니다: %s" % e)
+            elif code != "Duplicated":
+                self.probing = False
+                self.log("예상 밖 응답이라 응답 시간 재기를 그만둡니다.")
+        try:
+            self.send_submit(self.input, lambda r: self.inbox.put(lambda r=r, t1=now_ms(): got(r, t1)))
+        except CdpError as e:
+            self.inbox.put(lambda e=e, t1=now_ms(): got({"status": 0, "text": str(e)}, t1))
+
+    def back(self):
+        """서버가 판매 시작 여부를 확인한 뒤 그 응답이 돌아오기까지 걸린다고 보는 시간(ms)."""
+        return self.ck.one_way + BACK_EXTRA
+
+    def auto_send(self):
+        """잰 값(모든 창)으로 첫 요청 시점을 정한다. 오픈 기준 ms, 정하지 못하면 None."""
+        try:
+            rows = []
+            try:
+                with open(self.probe_file, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            q = json.loads(line)
+                        except ValueError:   # 다른 창이 쓰는 중이던 줄
+                            continue
+                        if (isinstance(q, dict) and isinstance(q.get("ms"), (int, float))
+                                and self.open_at - PROBE_KEEP < (q.get("sentSrv") or 0) < self.open_at):
+                            rows.append(q)
+            except OSError:
+                pass
+            off, lines = calibrate(rows, self.me, self.back(), self.adjust)
+            for m in lines:
+                self.log(m)
+            if not rows:
+                self.log("응답 시간을 재지 못해 첫 요청 시점을 자동으로 정하지 못했습니다.")
+            return off
+        except Exception as e:   # 계산이 어떻게 되든 예약 요청은 보낸다
+            self.log("자동 조정 계산 오류: %s: %s" % (type(e).__name__, e))
+            return None
+
     # ---- 예약 요청
     def one(self, body, label, cb):
         """예약 요청 1건. cb({data, sent} | {sent, code, limited, judged})"""
@@ -936,7 +1298,8 @@ class Run:
 
     def shoot_stream(self, label):
         """첫 발 뒤 gap_ms 간격으로 응답을 기다리지 않고 계속 보낸다 (오픈 + STREAM_FOR 까지).
-        매번 '그때 남아 있는 회차'를 고른다: 목표 회차가 살아 있으면 목표, 아니면 fallback 순서에서 자리가 남은 회차.
+        매번 '그때 남아 있는 회차'를 고른다: 목표 회차가 살아 있으면 목표, 아니면 fallback 순서에서 자리가 남은 회차
+        (앞 번호 창이 같은 상품을 걸어 뒀으면 그 수만큼 뒤의 것). 다른 창이 먼저 잡았다는 표시가 생기면 멈춘다.
         두 번째 심사 뒤로는 429 를 피하려고 락이 풀릴 무렵(심사받은 발송 2.9초 뒤)부터만 보낸다."""
         a, ck = self.a, self.ck
         first, bad, bodies = ck.srv(), set(), {a.time: self.input}
@@ -967,10 +1330,11 @@ class Run:
                 cand = [h for h in (next((c for c in cand if hm(c) == t), None) for t in a.fallback.split(",")) if h]
             if not cand:
                 return None
-            t = hm(cand[0])
+            h = cand[min(self.skip, len(cand) - 1)]   # 앞 번호 창과 겹치지 않게 그만큼 뒤의 것
+            t = hm(h)
             if t not in bodies:
                 try:
-                    bodies[t] = self.build(cand[0])
+                    bodies[t] = self.build(h)
                 except Exception as e:
                     self.log("대체 회차 %s 신청서 만들기 실패: %s" % (t, e))
                     bad.add(t)
@@ -1016,13 +1380,21 @@ class Run:
 
         refresh()
         fire()   # 정한 시점의 첫 요청
-        nxt, nxt_poll = first + s.gap, first + 400
+        nxt, nxt_poll, nxt_flag = first + s.gap, first + 400, first + 50
         while True:
             time.sleep(max(1, min(10, min(nxt, nxt_poll) - ck.srv())) / 1000)
             self.drain()
             now = ck.srv()
             if s.won or s.fatal:
                 break
+            if self.early:   # 재려고 보낸 요청의 응답이 뒤늦게 왔는데 예약 성공이었다: 더 보내지 않는다
+                self.why = "응답 시간을 재려고 보낸 요청이 이미 예약을 잡았습니다"
+                break
+            if now >= nxt_flag:   # 다른 창이 잡았으면 멈춘다 (파일 확인은 0.05초에 한 번)
+                nxt_flag = now + 50
+                if self.flag_taken():
+                    self.taken, self.why = True, "다른 창이 먼저 예약을 잡았습니다"
+                    break
             if now > self.open_at + STREAM_FOR:
                 self.why = "오픈 뒤 %d초 동안 잡지 못했습니다" % (STREAM_FOR // 1000)
                 break
@@ -1044,6 +1416,7 @@ class Run:
             time.sleep(0.01)
             self.drain()
         if s.won:
+            self.write_flag(s.won["t"], s.won["data"].get("bookingId"))   # 다른 창은 이 표시를 보고 멈춘다
             if s.won["t"] != a.time:
                 self.log("목표 %s 대신 %s 회차를 잡았습니다." % (a.time, s.won["t"]))
             return s.won
@@ -1057,12 +1430,47 @@ class Run:
     def run(self):
         keep_awake(True)
         try:
-            return self._run()
+            try:
+                return self._run()
+            except (Abort, CdpError):
+                won = self.late_probe()
+                if not won:
+                    raise
+                return self.finish(won)
         finally:
             keep_awake(False)
+            if self.registered:
+                clear_run(self.win)
+
+    def late_probe(self):
+        """중단·오류로 끝나려는 때: 응답 시간을 재려고 보낸 요청의 응답이 아직 안 왔으면 잠깐 기다린다.
+        상품이 예정보다 일찍 열려 그 요청이 실제 예약이 됐을 수 있다 — 그러면 결제 화면을 띄워야 한다."""
+        end = now_ms() + 4000
+        while self.probes_out > 0 and now_ms() < end:
+            time.sleep(0.01)
+            self.drain()
+        self.drain()
+        if self.early:
+            self.log("멈추려던 참에, 응답 시간을 재려고 보낸 요청이 예약을 잡은 것을 확인했습니다. 결제 화면을 띄웁니다.")
+        elif self.probes_out > 0:
+            self.log("경고: 응답 시간을 재려고 보낸 요청의 응답을 받지 못했습니다. 네이버 예약 내역에서 예약이 생겼는지 확인하세요.")
+        return self.early
 
     def _run(self):
         a, ck = self.a, self.ck
+        sweep_share()
+        info = self.read_flag()   # 이 상품·날짜에 남아 있는 '잡았음' 표시
+        if info is not None:
+            if a.open_ms is not None and info.get("open") == a.open_ms and info.get("win") != self.me:
+                # 같은 오픈에서 다른 창이 이미 잡았다 (재려고 보낸 요청이 통과한 경우 등): 지우지 않고 멈춘다
+                self.taken = True
+                self.log("%s 이 이미 이 오픈에서 예약을 잡았습니다 (%s 회차). 이 창은 시작하지 않습니다."
+                         % (info.get("win") or "다른 창", info.get("time") or "?"))
+                return self.finish(None)
+            try:   # 지난 오픈의 표시, 이 창이 남긴 표시
+                os.remove(self.flag_file)
+            except OSError as e:
+                self.log("경고: 이전 '잡았음' 표시를 지우지 못했습니다 — 이 창이 요청을 보내지 않고 멈출 수 있습니다: %s" % e)
         ck.sync(4000, self.cancel)
         self.pause(0.001)
         self.tab = main_tab(a.port)
@@ -1071,13 +1479,23 @@ class Run:
         self.open_at = ck.srv() + NOW_DELAY if self.now else a.open_ms
         if self.now and a.open_ms is not None:
             self.log("오픈 시각이 이미 지났습니다. 지금 바로 시도합니다.")
-        name = self.st["bizItem"]["name"]
+        if self.now:   # 오픈 전 시간이 없으면 잴 수 없다
+            self.probe_at, self.probing = [], False
+        first = send_text(a.send_ms)
+        if self.probe_at:
+            first = ("자동(오픈 %s초 전에 응답 시간을 재서 정함, 기준에서 %s초 %s. 재지 못하면 %s)"
+                     % ("·".join("%g" % x for x in self.probe_at), secs(abs(self.adjust)),
+                        "늦게" if self.adjust >= 0 else "일찍", send_text(a.send_ms)))
+        elif self.auto:
+            first += " (지금 바로 시도라 자동 조정 없음)"
+        prep = PREP_AUTO if self.probe_at else PREP
+        name = self.name = self.st["bizItem"]["name"]
         note = "  [연습 모드: 예약 요청은 보내지 않음]" if a.dry else ""
         self.log("대상: %s / %s / %s %s%s" % (dig(self.st, "business", "rawNames", "serviceName"), name, a.day, a.time, note))
-        self.log("계정: %s. 오픈 %s, 첫 요청 %s, 이후 %s초마다 다시 보냄(오픈 뒤 %d초까지)%s. 상품 오픈 설정: %s"
-                 % (mask_id(self.acc), "없음(지금 바로)" if self.now else
+        self.log("%s 계정: %s. 오픈 %s, 첫 요청 %s, 이후 %s초마다 다시 보냄(오픈 뒤 %d초까지)%s. 상품 오픈 설정: %s"
+                 % (self.me, mask_id(self.acc), "없음(지금 바로)" if self.now else
                     dt.datetime.fromtimestamp(self.open_at / 1000, KST).strftime("%Y-%m-%d %H:%M:%S"),
-                    send_text(a.send_ms), secs(a.gap_ms), STREAM_FOR // 1000,
+                    first, secs(a.gap_ms), STREAM_FOR // 1000,
                     ", 마감 시 대체 회차: %s" % fallback_text(a.fallback) if a.fallback else "",
                     json.dumps(dig(self.st, "bizItem", "bookableSettingJson"), ensure_ascii=False)))
         probe = None   # 지금 있는 아무 회차로 본문을 미리 만들어 본다 (문항 답 누락 같은 문제를 지금 드러내려고)
@@ -1094,24 +1512,28 @@ class Run:
         else:
             self.log("미리 만들어 볼 회차가 없습니다 (오픈 때 처음 만듭니다)")
 
-        # 대기: 오픈 80초 전까지 10분마다 로그인 점검
+        # 대기: 오픈 80초(자동 조정이면 90초) 전까지 10분마다 로그인 점검
         checked = now_ms()
-        while self.open_at - ck.srv() > PREP:
-            self.pause(min(self.open_at - ck.srv() - PREP, NAP) / 1000)
+        while self.open_at - ck.srv() > prep:
+            self.pause(min(self.open_at - ck.srv() - prep, NAP) / 1000)
             if rebase():
                 self.log("PC 시계가 건너뛰었습니다 (잠들었다 깬 것으로 보임). 서버 시계를 다시 잽니다.")
                 ck.sync(4000, self.cancel)
-            if now_ms() - checked > CHECK_EVERY and self.open_at - ck.srv() > PREP * 1.25:
+            if now_ms() - checked > CHECK_EVERY and self.open_at - ck.srv() > prep * 1.25:
                 checked = now_ms()
                 self.check_login()
         if not self.now and ck.srv() > self.open_at:
             self.log("경고: 오픈 시각이 이미 지났습니다 (PC 가 잠들었을 수 있습니다). 바로 시도합니다.")
         # 직전: 시계를 다시 재고 토큰·업체 정보를 새로 받는다
         left = self.open_at - ck.srv()
+        first_at = self.open_at - (self.probe_at[0] * 1000 if self.probe_at else LEAD)   # 오픈 전 첫 일정(재기 또는 조회)
         if left > REFRESH_MIN:
-            ck.sync(min(30000, max(1000, left - 8000)), self.cancel)
+            sync_ms = min(30000, max(1000, left - 8000))
+            if self.probe_at:   # 응답 시간을 재기 전에 시계 재기와 정보 갱신을 끝낸다
+                sync_ms = min(sync_ms, max(1000, first_at - 8000 - ck.srv()))
+            ck.sync(sync_ms, self.cancel)
             self.pause(0.001)
-            limit = max(3, min(15, (self.open_at - LEAD - 3000 - ck.srv()) / 1000))   # 오픈 전 조회가 시작되기 전에 끝낸다
+            limit = max(3, min(15, (first_at - 3000 - ck.srv()) / 1000))   # 오픈 전 첫 일정이 시작되기 전에 끝낸다
             try:
                 self.fresh_tab()
                 self.st = load_state(self.tab, a.biz, a.item, self.label, limit)
@@ -1123,39 +1545,93 @@ class Run:
             except (CdpError, Abort) as e:
                 self.log("직전 갱신 실패, 이전 값 사용: %s" % e)
                 self.back_home()
-        # 오픈 전: 조회만, 1초마다 (응답을 기다리지 않는다)
-        t = self.open_at - LEAD
+        self.skip = self.ahead() if a.fallback else 0
+        if self.skip:
+            self.log("목표 회차가 마감되면 %d번째 대체 회차부터 잡습니다 (같은 상품을 걸어 둔 앞 번호 창 %d개와 겹치지 않게)."
+                     % (self.skip + 1, self.skip))
+        setting = dig(self.st, "bizItem", "bookableSettingJson") or {}
+        if self.probe_at and not a.dry and setting.get("isOpened") is not False:
+            self.probe_at, self.probing = [], False
+            self.log("응답 시간을 재지 않습니다: 상품이 '판매 전' 상태가 아닙니다 (%s) — 지금 재면 실제 예약이 될 수 있습니다. "
+                     "정해 둔 시점(%s)에 보냅니다." % (json.dumps(setting, ensure_ascii=False), send_text(a.send_ms)))
+        # 오픈 전: 1초마다 조회만 (응답을 기다리지 않는다). 사이사이 정해 둔 때에 응답 시간을 잰다
+        plan, t = [], self.open_at - LEAD
         while t <= self.open_at - 2000:
-            if ck.srv() <= t + 500:
+            plan.append((t, None))
+            t += 1000
+        plan += [(self.open_at - sec * 1000, sec) for sec in self.probe_at]
+        for t, sec in sorted(plan, key=lambda x: x[0]):
+            if self.early:
+                break
+            if sec is not None:
+                self.probe(t, sec)
+            elif ck.srv() <= t + 500:
                 self.until(t)
                 self.poll()
                 if self.logged_out and self.open_at - t <= 10000:
                     self.relogin()
-            t += 1000
-        fire_at = self.open_at + a.send_ms
-        self.log("첫 요청 예정: %s = 서버 시각 %s 에 보냄 (가는 데 약 %dms → 서버에는 %s 도착 예상). 시계 오차 ±%dms"
-                 % (send_text(a.send_ms), ck.stamp(fire_at), ck.one_way, send_text(a.send_ms + ck.one_way), ck.err))
-        self.until(min(self.open_at - 400, fire_at - 350))
-        self.poll()   # 연결 데우기 겸 마지막 조회
-        self.pause(0.001)
-        self.sending = True   # 여기부터는 중단할 수 없다
-        self.on_event("send")
-        self.until(fire_at)
-        while not self.input:   # 회차가 아직 안 보이면 0.2초마다 조회하다가 보이는 즉시 보낸다
-            if self.build_err:
-                raise Abort(self.build_err)
-            if ck.srv() > self.open_at + 60000:
-                self.why = "오픈 60초가 지나도록 %s 회차가 나타나지 않았습니다" % a.time
-                break
-            hs = self.poll_wait()
-            if not self.input and hs and ck.srv() > self.open_at + 3000:
-                self.why = "회차는 열렸지만 %s 이 없습니다 (있는 회차: %s)" % (a.time, " ".join(hm(h) for h in hs))
-                break
-            if not self.input:
-                time.sleep(0.2)
-        won = self.shoot_stream(name) if self.input else None
+        send_ms = a.send_ms
+        if self.probe_at and not self.early:
+            while self.probes_out > 0 and ck.srv() < self.open_at - 1000:   # 마지막으로 잰 것의 응답을 기다린다
+                time.sleep(0.005)
+                self.drain()
+            self.drain()
+        if self.probe_at and not self.early:
+            if ck.srv() < self.open_at - 1500:   # 다른 창이 마지막으로 잰 값까지 받고 나서 정한다
+                self.until(self.open_at - 1500)
+            off = self.auto_send()
+            if off is None:
+                self.log("정해 둔 시점(%s)에 보냅니다." % send_text(a.send_ms))
+            else:
+                send_ms = off
+        won = self.early
+        if not won:
+            fire_at = self.open_at + send_ms
+            self.log("첫 요청 예정: %s = 서버 시각 %s 에 보냄 (가는 데 약 %dms → 서버에는 %s 도착 예상). 시계 오차 ±%dms"
+                     % (send_text(send_ms), ck.stamp(fire_at), ck.one_way, send_text(send_ms + ck.one_way), ck.err))
+            self.until(min(self.open_at - 400, fire_at - 350))
+            self.poll()   # 연결 데우기 겸 마지막 조회
+            self.pause(0.001)
+            won, self.taken = self.early, self.flag_taken()   # 첫 요청 직전에는 파일을 보지 않는다(늦어지지 않게 여기서 본다)
+        if not won and not self.taken:
+            self.sending = True   # 여기부터는 중단할 수 없다
+            self.on_event("send")
+            while fire_at - ck.srv() > 500 and not self.taken:   # 오픈 한참 뒤에 보내는 설정: 기다리는 동안에도 표시를 본다
+                time.sleep(0.05)
+                self.drain()
+                self.taken = self.flag_taken()
+        if not won and self.taken:
+            self.log("다른 창이 이미 예약을 잡아 예약 요청을 보내지 않습니다.")
+        elif not won:
+            self.until(fire_at)
+            while not self.input:   # 회차가 아직 안 보이면 0.2초마다 조회하다가 보이는 즉시 보낸다
+                if self.build_err:
+                    raise Abort(self.build_err)
+                if ck.srv() > self.open_at + 60000:
+                    self.why = "오픈 60초가 지나도록 %s 회차가 나타나지 않았습니다" % a.time
+                    break
+                hs = self.poll_wait()
+                if not self.input and hs and ck.srv() > self.open_at + 3000:
+                    self.why = "회차는 열렸지만 %s 이 없습니다 (있는 회차: %s)" % (a.time, " ".join(hm(h) for h in hs))
+                    break
+                if not self.input:
+                    time.sleep(0.2)
+            won = self.shoot_stream(name) if self.input else None
         time.sleep(1.5)   # 날아가 있는 조회 응답을 받아 기록에 남긴다
         self.drain()
+        if self.early and won is not self.early:   # 재려고 보낸 요청의 응답이 첫 요청 뒤에 왔는데 예약 성공이었다
+            if won:
+                self.log("경고: 예약이 두 건 잡혔을 수 있습니다 (응답 시간을 재려고 보낸 요청 %s 회차, 그 뒤 요청 %s 회차). "
+                         "네이버 예약 내역을 확인하세요." % (self.early["t"], won["t"]))
+            won = won or self.early
+        return self.finish(won)
+
+    def finish(self, won):
+        """결과를 정리한다. 잡았으면 그 탭을 결제 화면으로 보낸다. (성공 여부, 사용자에게 보일 문구)"""
+        a, name = self.a, self.name
+        if self.taken and not won:
+            return True, ("다른 창이 먼저 예약을 잡아 이 창은 멈췄습니다%s.\n예약을 잡은 창의 크롬에서 결제하세요."
+                          % (" (연습 모드)" if a.dry else ""))
         if a.dry:
             self.log("[연습 모드] 실제 예약 요청은 보내지 않았습니다 (가짜 응답, 조회 %d회·예약 요청 %d건)." % (self.polls, self.sent))
             return bool(won), ("연습 끝: 가짜 응답으로 %s 회차까지 진행했습니다. 실제 예약은 만들지 않았습니다." % won["t"]
