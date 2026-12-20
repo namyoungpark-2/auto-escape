@@ -15,6 +15,7 @@ from unittest import mock
 
 import app
 import naver_fire as nf
+import preset
 from naver_queries import QUERIES
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -913,9 +914,11 @@ class AppTest(unittest.TestCase):
     """화면: 크롬·네트워크 없이 만들어지고, 보내는 시점을 초와 전·후로 받는다."""
 
     URL = "https://booking.naver.com/booking/12/bizes/1/items/2"
+    PRESET = None
 
     def setUp(self):
         mock.patch.object(nf, "log", nf.log).start()   # App 이 바꿔 끼우는 것을 끝나고 되돌린다
+        mock.patch.object(app, "PRESET", self.PRESET).start()   # 기본은 일반 프로그램(전용판 설정 없음)
         mock.patch.object(app, "load_profile", return_value=None).start()
         mock.patch.object(app, "WAIT_LOG", os.devnull).start()   # 실제 로그 파일에 쓰지 않게
         mock.patch.object(app.App, "_alert").start()
@@ -1092,6 +1095,87 @@ class AppTest(unittest.TestCase):
             c, k = app.claim_instance(2)
             self.addCleanup(c.close)
             self.assertEqual(k, 0)
+
+
+class PresetTest(AppTest):
+    """전용판: 값이 다 채워져 있어 [시작]만 누르면 된다."""
+
+    PRESET = {"title": "시험 전용", "name": "시험 업체 「시험 상품」", "url": "https://booking.naver.com/booking/12/bizes/7/items/8",
+              "day": str(dt.datetime.now(nf.KST).date() + dt.timedelta(days=7)), "time": "14:25",
+              "open": (dt.datetime.now(nf.KST) + dt.timedelta(days=1)).strftime("%Y-%m-%d 00:00:00"),
+              "fallback": "가까운 시각 순으로 아무 회차"}
+
+    def test_defaults_and_names(self):
+        d, p = self.d, self.PRESET
+        self.assertEqual(self.r.title(), "네이버 예약 도우미 — 시험 전용")
+        self.assertEqual((d.v_url.get(), d.v_day.get(), d.cb_tm.get(), d.v_open.get(), d.cb_fb.get(), d.v_mode.get()),
+                         (p["url"], p["day"], "14:25", p["open"], p["fallback"], "자동"))
+        self.assertIn("전용판: 시험 업체 「시험 상품」", d.lbl_preset.cget("text"))
+        self.assertIn("[시작]만 누르면 됩니다", d.lbl_preset.cget("text"))
+        self.chrome.assert_not_called()
+
+    def test_start_needs_nothing_else(self):
+        """아무것도 넣지 않고 [시작] → 확인 창 [예] → 정해 둔 값으로 실행된다."""
+        d, p = self.d, self.PRESET
+        self.run_.return_value = (True, "끝")
+        with mock.patch.object(app.messagebox, "askyesno", return_value=True) as ask, \
+                mock.patch.object(app.messagebox, "showinfo"):
+            d.on_start()
+            end = time.time() + 5
+            while d.busy and time.time() < end:
+                self.r.update()
+                time.sleep(0.02)
+        self.assertIn("날짜·회차: %s 14:25" % p["day"], ask.call_args.args[1])
+        self.assertIn("오픈 시각: %s" % p["open"], ask.call_args.args[1])
+        a = self.run_.call_args.args[0]
+        self.assertEqual((a.biz, a.item, a.day, a.time, a.open_ms, a.fallback, a.auto, a.adjust_ms, a.dry),
+                         ("7", "8", p["day"], "14:25", nf.open_ms(p["open"]), "any", True, 20, False))
+
+    def test_profile_restored(self):
+        """저장해 둔 값이 있어도 상품·날짜·회차·오픈 시각은 전용판 값이 먼저다. 창별 첫 요청 시점 값은 저장값을 쓴다."""
+        saved = {"url": self.URL, "day": "2026-01-01", "time": "09:00", "fallback": "안 함", "mode": "직접",
+                 "wins": {"0": {"first": "0.3", "side": "전", "adj": "0.05"}}}
+        with mock.patch.object(app, "load_profile", return_value=saved):
+            d = app.App(tk.Toplevel(self.r))
+        p = self.PRESET
+        self.assertEqual((d.v_url.get(), d.v_day.get(), d.cb_tm.get(), d.cb_fb.get(), d.v_mode.get(), d.v_adj.get()),
+                         (p["url"], p["day"], "14:25", p["fallback"], "자동", "0.05"))
+
+    def test_after_open_time_only_address_is_filled(self):
+        """오픈 시각이 지난 뒤에 띄우면 상품 주소만 채운다(지난 시각으로 [시작]하면 바로 예약을 시도하므로)."""
+        d, p = self.d, self.PRESET
+        d.apply_preset(p, now_ms=nf.open_ms(p["open"]) + 1000)
+        self.assertEqual((d.v_url.get(), d.v_day.get(), d.cb_tm.get(), d.cb_fb.get()), (p["url"], "", "", "안 함"))
+        self.assertIn("오픈 시각(%s)이 지나" % p["open"], d.lbl_preset.cget("text"))
+        d.on_start()
+        self.assertIn("날짜", self.warn.call_args.args[1])   # 날짜가 비어 시작되지 않는다
+        self.run_.assert_not_called()
+
+    def test_help(self):
+        text = self.d.show_help().txt.get("1.0", "end")
+        self.assertTrue(text.startswith("■ 이 프로그램은 전용판입니다: 시험 업체 「시험 상품」"))
+        self.assertIn("그 창에서 네이버에 로그인하면 나머지는 자동으로 진행됩니다", text)
+        self.assertIn("■ 준비물: Google Chrome, 네이버 계정", text)
+
+    def test_confirm_says_it_in_words(self):
+        pass   # 일반 프로그램의 확인 창 문구 시험 (전용판은 test_start_needs_nothing_else 에서 본다)
+
+    def test_start_passes_ms_and_saves_as_typed(self):
+        pass
+
+    def test_shipped_preset_is_valid(self):
+        """저장소에 든 전용판 설정(preset.py)이 그대로 [시작]될 수 있는 값인지."""
+        p = preset.PRESET
+        if p is None:
+            self.skipTest("일반 프로그램")
+        before = dt.datetime.fromisoformat(p["open"]).replace(tzinfo=nf.KST) - dt.timedelta(hours=3)
+        a = app.check_start(p["url"], p["day"], p["time"], p["open"], "0.24", "전", "0.15", p["fallback"], "", False,
+                            now=before, mode="자동", adj="0.02", win=0)
+        self.assertEqual((a.day, a.time, a.open_ms), (p["day"], p["time"], nf.open_ms(p["open"])))
+        self.assertIn(p["fallback"], app.FALLBACK)
+        self.assertLess(before.date(), dt.date.fromisoformat(p["day"]))
+        for k in ("title", "name"):
+            self.assertTrue(p[k])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ from tkinter import ttk, messagebox, scrolledtext
 from types import SimpleNamespace
 
 import naver_fire as nf
+from preset import PRESET
 
 TITLE = "네이버 예약 도우미"
 PROFILE_FILE = pathlib.Path.home() / ".naverbooking_gui.json"   # 마지막 입력값(상품 주소·시각·요청 설정). 이름·연락처는 없다
@@ -30,6 +31,16 @@ WIN_FIRST = ("0.24", "0.2", "0.22", "0.18", "0.16")     # 직접 정할 때·자
 PROBE_BASE = (40.5, 30.5, 20.5, 10.5)                   # 응답 시간을 재는 때(오픈 몇 초 전)
 WIN_SHIFT = (0, 4, 2, 1, 3)                             # 창 번호별로 재는 때를 이만큼(초) 앞당긴다
 
+
+PRESET_HELP = """■ 이 프로그램은 전용판입니다: %(name)s
+• 상품·날짜·회차·오픈 시각(%(open)s)·대체 회차(%(fallback)s)가 미리 채워져 있습니다.
+• [시작]을 누르고 확인 창에서 [예]를 누르면 전용 크롬 창이 뜹니다. 그 창에서 네이버에 로그인하면 나머지는 자동으로 진행됩니다
+  ('로그인 상태 유지'를 체크하세요). 로그인은 오픈 15초 전까지 마쳐야 합니다.
+• 예약을 잡으면 그 크롬 창에 결제 화면이 뜹니다. 결제는 직접 하세요.
+• 계정을 여러 개 쓰려면 프로그램을 계정 수만큼 실행하고, 창마다 다른 계정으로 로그인한 뒤 각각 [시작]을 누릅니다.
+• 채워진 값은 바꿀 수 있습니다. 오픈 시각이 지난 뒤에 프로그램을 띄우면 상품 주소만 채워집니다.
+
+"""
 
 HELP = """■ 준비물: Google Chrome, 네이버 계정
 • 네이버 예약을 써 본 계정이어야 합니다(예약자 연락처가 네이버에 저장돼 있어야 신청서를 채울 수 있습니다).
@@ -119,6 +130,10 @@ HELP = """■ 준비물: Google Chrome, 네이버 계정
 • 수량 1건(기본 가격)으로만 예약합니다. 인원·옵션을 고르는 상품, 주소에 /booking/12/ 가 없는 상품은 지원하지 않습니다.
 • 자동 프로그램 사용이 의심되면 네이버나 업체가 예약을 제한·취소할 수 있습니다.
 """
+
+
+def help_text():
+    return (PRESET_HELP % PRESET if PRESET else "") + HELP
 
 
 def next_midnight(now=None):
@@ -238,7 +253,7 @@ def first_text(a):
 class App:
     def __init__(self, root, win=0):
         self.root, self.win = root, win   # win: 창 번호(0부터). 프로그램을 여러 번 띄우면 창마다 다르다
-        root.title(TITLE)
+        root.title("%s — %s" % (TITLE, PRESET["title"]) if PRESET else TITLE)
         self.q = queue.Queue()
         self.busy = self.running = self.sending = False
         self.cancel, self.open_ms = None, None
@@ -249,6 +264,8 @@ class App:
         top.columnconfigure(0, weight=1)
         top.columnconfigure(1, weight=1)
         ttk.Button(top, text="이용방법", command=self.show_help).grid(row=0, column=1, sticky="e", pady=(0, 4))
+        self.lbl_preset = ttk.Label(top, text="", wraplength=440, justify="left")   # 전용판 안내
+        self.lbl_preset.grid(row=0, column=0, sticky="w", pady=(0, 4))
 
         sf = ttk.LabelFrame(top, text="예약 대상", padding=6)
         sf.grid(row=1, column=0, sticky="nsew", padx=(0, 4))
@@ -361,9 +378,32 @@ class App:
             self.cb_tm.set(p["time"])
         if p.get("fallback"):
             self.cb_fb.set(p["fallback"])
+        if PRESET:
+            self.apply_preset(PRESET)
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.poll()
+
+    def apply_preset(self, p, now_ms=None):
+        """전용판: 정해 둔 상품·날짜·회차·오픈 시각으로 화면을 채운다(저장해 둔 값보다 먼저). [시작]만 누르면 되게.
+        오픈 시각이 지났으면 상품 주소만 채운다 — 지난 시각으로 [시작]하면 바로 예약을 시도하게 되므로."""
+        self.v_url.set(p["url"])
+        if nf.open_ms(p["open"]) <= (time.time() * 1000 if now_ms is None else now_ms):
+            self.v_day.set("")
+            self.cb_tm.set("")
+            self.cb_fb.set(FALLBACK[0])
+            self.lbl_preset.configure(foreground="#b00020", text=(
+                "전용판: %s\n정해 둔 오픈 시각(%s)이 지나 날짜·회차는 채우지 않았습니다. 쓰려면 값을 직접 넣으세요."
+                % (p["name"], p["open"])))
+            return
+        self.v_day.set(p["day"])
+        self.cb_tm.set(p["time"])
+        self.v_open.set(p["open"])
+        self.cb_fb.set(p.get("fallback") or FALLBACK[0])
+        self.v_mode.set(MODES[0])
+        self.lbl_preset.configure(foreground="#1a5fb4", text=(
+            "전용판: %s\n[시작]만 누르면 됩니다. 크롬 창이 뜨면 네이버에 로그인하세요 — 로그인하면 자동으로 이어집니다."
+            % p["name"]))
 
     # ---- 스레드/큐 ----
     def show_help(self):
@@ -373,7 +413,7 @@ class App:
             self.help_win = w = tk.Toplevel(self.root)
             w.title("이용방법")
             w.txt = scrolledtext.ScrolledText(w, width=84, height=32, wrap="word")
-            w.txt.insert("1.0", HELP)
+            w.txt.insert("1.0", help_text())
             w.txt.configure(state="disabled")
             w.txt.pack(fill="both", expand=True, padx=8, pady=(8, 0))
             ttk.Button(w, text="닫기", command=w.destroy).pack(pady=8)
@@ -621,5 +661,5 @@ if __name__ == "__main__":
     r = tk.Tk()
     App(r, n)
     if n:
-        r.title("%s (창 %d)" % (TITLE, n + 1))
+        r.title("%s (창 %d)" % (r.title(), n + 1))
     r.mainloop()

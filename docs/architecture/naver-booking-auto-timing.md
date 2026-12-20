@@ -126,12 +126,23 @@
 
 오픈 시각이 없거나 직접을 고르면 재지 않는다. 그 밖의 흐름은 이전과 같다.
 
+## 전용판 (`preset.py`)
+
+"12/27 「바야흐로,여름이었다.」에만 쓸 것이니 다 선택된 채로 뜨고 [시작]만 누르면 되게"라는 요청으로 넣었다.
+
+- `naver-booking/preset.py` 의 `PRESET` 에 상품 주소·날짜·회차·오픈 시각·대체 회차를 적어 두면, 프로그램이 뜰 때 그 값으로 화면을 채운다(`App.apply_preset`). 저장해 둔 값보다 먼저다. 첫 요청 시점은 자동으로 둔다. 창 제목과 화면 맨 위, 이용방법 첫머리에 전용판임을 적는다.
+- [시작] → 확인 창 → 크롬이 뜨고 로그인 화면 → 로그인하면 이어지는 흐름은 원래 있던 것이다(`Run.wait_login`). 확인 창은 그대로 뒀다 — 실제 예약을 만드는 단계의 유일한 확인이다.
+- **오픈 시각이 지난 뒤에 띄우면 상품 주소만 채운다.** 지난 오픈 시각으로 [시작]하면 '지금 바로' 시도가 되고, 대체 회차가 '아무 회차'이면 남아 있는 다른 회차를 바로 잡아 버릴 수 있어서다.
+- `PRESET = None` 이면 일반 프로그램이다. 시험(`AppTest`)은 `PRESET` 을 None 으로 바꿔 일반 프로그램을 보고, `PresetTest` 가 전용판을 본다. `test_shipped_preset_is_valid` 는 저장소에 든 값이 그대로 [시작]될 수 있는지 본다.
+- 이 브랜치는 지금 전용판 값이 든 채로 올라가 있다. main 에 합칠 때는 `PRESET = None` 으로 되돌릴지 정해야 한다.
+
 ## 파일 매핑
 
 | 파일 | 상태 | 내용 |
 |---|---|---|
 | `naver-booking/naver_fire.py` | 수정 | `calibrate`·`median`(원본 `calib.mjs`), `share_file`·`sweep_share`·`run_file`·`instance_alive`·`peers`·`clear_run`·`id_hash`(창끼리 나누는 파일), `npay_state`(원본 `npaycheck.mjs`), `Run.check_account`(원본 `acctguard.mjs`)·`ahead`·`flag_taken`·`read_flag`·`write_flag`·`probe`·`back`·`auto_send`·`late_probe`·`finish`(결과 정리를 `_run` 에서 떼어 냄), `_run` 의 오픈 전 일정, `shoot_stream` 의 `skip`·표시 확인, `gql_expr` 의 탭 안 응답 시간, 연습 모드 가짜 응답 |
 | `naver-booking/app.py` | 수정 | 첫 요청 시점 자동/직접, `자동일 때` 칸, 창 번호별 기본값(`WIN_ADJ`·`WIN_FIRST`·`WIN_SHIFT`·`PROBE_BASE`), `check_start` 의 `mode`·`adj`·`win`, `first_text`, 저장 형식(`to_save`), 로그 파일에 창 번호, 이용방법 글 |
+| `naver-booking/preset.py` | 신규 | 전용판 설정(`PRESET`). None 이면 일반 프로그램 |
 | `naver-booking/test_naver.py` | 수정 | `CalibTest`, `NpayTest`, `RunTest` 의 자동 조정·창 협동·계정 확인, `StreamTest` 의 건너뛰기·표시, `AppTest` 의 새 기본값·저장 형식 |
 | `naver-booking/README.md` | 수정 | 자동/직접, 계정 여러 개로 걸기, 시작할 때 계정 확인, 만드는 파일 |
 | `docs/architecture/naver-booking-auto-timing.md` | 신규 | 이 문서 |
@@ -185,7 +196,7 @@
 
 자동:
 
-    cd naver-booking && python -m unittest test_naver     # 58개, 네트워크 없음, 약 3분
+    cd naver-booking && python -m unittest test_naver     # 69개(전용판 시험 포함), 네트워크 없음, 약 3분
 
 - `CalibTest`: 원본 `calib.mjs --test` 와 같은 표본·같은 답(17개), 12/20 실측값으로 원본과 같은 시점, 기록 문구.
 - `RunTest`: 재고 → 정하고 → 첫 요청이 통과 / 창 두 개가 값을 합쳐 쓰고 다른 때에 보냄 / 3건 미만이면 직접 값 / 판매 중이거나 판매 전인지 알 수 없으면 재지 않음 / 재려고 보낸 요청이 통과하면 예약 성공 / 그 응답이 첫 요청 뒤에 와도 내 성공으로 처리 / 재는 중에 중단해도 응답을 확인 / 늦어진 측정은 건너뜀 / 다른 창이 먼저 잡으면 보내지 않음 / 같은 오픈의 다른 창 표시는 지우지 않음 / 아이디당 수량 / 네이버페이(임박하면 건너뜀, 확인한 계정 기억) / 같은 계정·대체 회차 건너뛰기 / 포트로 창이 떠 있는지.

@@ -117,7 +117,7 @@ jobs:
       - name: Check bundle contents
         run: |
           $l = pyi-archive_viewer --list --recursive --brief dist/NaverBooking.exe | Out-String
-          foreach ($m in 'requests', 'websocket', 'naver_fire', 'naver_queries') {
+          foreach ($m in 'requests', 'websocket', 'naver_fire', 'naver_queries', 'preset') {
             if ($l -notmatch ('(?m)^\s*' + [regex]::Escape($m) + '\s*$')) { throw "$m missing" }
           }
           if ($l -notmatch 'cacert\.pem') { throw 'certifi bundle missing' }
